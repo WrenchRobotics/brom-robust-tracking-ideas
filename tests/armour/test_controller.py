@@ -20,7 +20,7 @@ from pydrake.multibody.tree import (
 )
 from pydrake.math import RigidTransform, RollPitchYaw
 from pydrake.systems.analysis import Simulator
-from pydrake.systems.framework import DiagramBuilder
+from pydrake.systems.framework import Context, DiagramBuilder
 from pydrake.systems.primitives import Demultiplexer, TrajectorySource
 from pydrake.trajectories import PiecewisePolynomial
 
@@ -50,7 +50,14 @@ def scale_link_inertias(plant, context, links, mass_scales, inertia_scales):
         )
 
 
-def inverse_dynamics(plant, context, q, v, vdot):
+def inverse_dynamics(
+    plant: MultibodyPlant,
+    context: Context,
+    q: np.ndarray,
+    v: np.ndarray,
+    vdot: np.ndarray,
+) -> np.ndarray:
+    """Compute the generalized forces required for the given state and acceleration."""
     plant.SetPositions(context, q)
     plant.SetVelocities(context, v)
     forces = MultibodyForces(plant)
