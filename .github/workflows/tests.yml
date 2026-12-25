@@ -1,0 +1,34 @@
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.56.0 is the version Saphira pins; "latest" is the newest release.
+        drake: ["1.56.0", "latest"]
+    name: Drake ${{ matrix.drake }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install Drake
+        run: |
+          if [ "${{ matrix.drake }}" = "latest" ]; then pip install drake; else pip install "drake==${{ matrix.drake }}"; fi
+      - name: Install this package
+        run: pip install -e ".[test]"
+      - name: Run tests
+        run: pytest
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: psf/black@stable
+        with:
+          options: "--check --diff"
+          src: "src tests examples"
