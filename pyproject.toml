@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "brom-robust-tracking-ideas"
+version = "0.1.0"
+description = "Tracking controllers that fill brom_drake roles, starting with ARMOUR's robust passivity-based controller."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
+authors = [{ name = "Wrench Robotics" }]
+keywords = ["drake", "robotics", "control", "brom_drake"]
+classifiers = ["Programming Language :: Python :: 3"]
+dependencies = [
+    # 1.3.0 is the first release with kJointTrajectoryTracker and performer discovery.
+    "brom_drake>=1.3.0,<2",
+    "drake>=1.56.0",
+    "numpy",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+dev = ["pytest", "black"]
+
+[project.entry-points."brom_drake.performers.JointTrajectoryTracker"]
+armour = "brom_robust_tracking_ideas.armour.performer:create_performer"
+
+[project.urls]
+Repository = "https://github.com/WrenchRobotics/brom-robust-tracking-ideas"
+
+[tool.setuptools.packages.find]
+where = ["src"]
