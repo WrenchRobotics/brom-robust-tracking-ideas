@@ -10,7 +10,7 @@ from importlib import resources as impresources
 import numpy as np
 from pydrake.multibody.parsing import Parser
 from pydrake.multibody.plant import MultibodyPlant
-from pydrake.multibody.tree import SpatialInertia
+from pydrake.multibody.tree import ModelInstanceIndex, SpatialInertia
 from pydrake.systems.analysis import Simulator
 from pydrake.systems.framework import DiagramBuilder
 from pydrake.systems.primitives import Demultiplexer, TrajectorySource
@@ -38,7 +38,7 @@ def create_arm_plant(urdf_path: str):
     return plant, arm
 
 
-def create_arm_station(plant: MultibodyPlant, arm):
+def create_arm_station(plant: MultibodyPlant, arm: ModelInstanceIndex):
     """Wraps the plant in a diagram with the port names that the role looks for."""
     builder = DiagramBuilder()
     builder.AddNamedSystem("plant", plant)
