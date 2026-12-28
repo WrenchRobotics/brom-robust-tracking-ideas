@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import comb
-from typing import List, Sequence
+from typing import Dict, List, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -161,7 +161,9 @@ class JointTrajectoryFamily:
             a[j] = p.deriv(2)(s) / self.t_f**2
         return q, v, a
 
-    def reachable_sets(self, n_intervals: int):
+    def reachable_sets(
+        self, n_intervals: int
+    ) -> List[Dict[str, Union[Tuple[float, float], List[PolyZonotope]]]]:
         """
         *Description*
 
