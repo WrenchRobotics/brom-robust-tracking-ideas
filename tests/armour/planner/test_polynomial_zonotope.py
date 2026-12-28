@@ -17,7 +17,13 @@ def random_set(n=2, ids=(1, 2), h=4, q=2, max_exponent=3):
     E = RNG.integers(0, max_exponent + 1, size=(len(ids), h))
     E[:, 0] = 0
     E[0, 0] = 1  # at least one monomial that is not constant
-    return PolyZonotope(RNG.normal(size=n), RNG.normal(size=(n, h)), E, ids, RNG.normal(size=(n, q)) * 0.3)
+    return PolyZonotope(
+        RNG.normal(size=n),
+        RNG.normal(size=(n, h)),
+        E,
+        ids,
+        RNG.normal(size=(n, q)) * 0.3,
+    )
 
 
 def samples(pz, count=400):
@@ -59,7 +65,11 @@ class ExactOperationsTest(unittest.TestCase):
         product = a * b
         for _ in range(50):
             values = {1: RNG.uniform(-1, 1), 2: RNG.uniform(-1, 1)}
-            np.testing.assert_allclose(product.evaluate(values), a.evaluate(values) * b.evaluate(values), atol=1e-10)
+            np.testing.assert_allclose(
+                product.evaluate(values),
+                a.evaluate(values) * b.evaluate(values),
+                atol=1e-10,
+            )
 
     def test_square_of_segment_is_nonnegative(self):
         x = PolyZonotope([0.0], G=[[1.0]], E=[[1]], ids=(1,))
@@ -72,7 +82,9 @@ class ExactOperationsTest(unittest.TestCase):
         sliced = pz.slice(1, 0.3)
         for _ in range(20):
             y = RNG.uniform(-1, 1)
-            np.testing.assert_allclose(sliced.evaluate({2: y}), pz.evaluate({1: 0.3, 2: y}), atol=1e-12)
+            np.testing.assert_allclose(
+                sliced.evaluate({2: y}), pz.evaluate({1: 0.3, 2: y}), atol=1e-12
+            )
         self.assertNotIn(1, sliced.ids)
 
     def test_slice_outside_unit_interval_is_refused(self):
@@ -83,20 +95,29 @@ class ExactOperationsTest(unittest.TestCase):
         pz = random_set(q=0)
         M = RNG.normal(size=(3, 2))
         values = {1: 0.2, 2: -0.7}
-        np.testing.assert_allclose(pz.linear_map(M).evaluate(values), M @ pz.evaluate(values), atol=1e-12)
+        np.testing.assert_allclose(
+            pz.linear_map(M).evaluate(values), M @ pz.evaluate(values), atol=1e-12
+        )
 
     def test_one_dimensional_set_scales_every_coordinate(self):
         scalar = PolyZonotope([2.0], G=[[1.0]], E=[[1]], ids=(1,))
         vector = PolyZonotope([1.0, -1.0], G=[[1.0], [0.5]], E=[[1]], ids=(2,))
         values = {1: 0.4, 2: -0.6}
-        np.testing.assert_allclose((scalar * vector).evaluate(values), scalar.evaluate(values)[0] * vector.evaluate(values))
+        np.testing.assert_allclose(
+            (scalar * vector).evaluate(values),
+            scalar.evaluate(values)[0] * vector.evaluate(values),
+        )
 
 
 class OverapproximationTest(unittest.TestCase):
     def assert_contains(self, outer, points):
         low, high = outer.bounds()
-        self.assertTrue(np.all(points >= low[None] - 1e-9), "a sample is below the lower bound")
-        self.assertTrue(np.all(points <= high[None] + 1e-9), "a sample is above the upper bound")
+        self.assertTrue(
+            np.all(points >= low[None] - 1e-9), "a sample is below the lower bound"
+        )
+        self.assertTrue(
+            np.all(points <= high[None] + 1e-9), "a sample is above the upper bound"
+        )
 
     def test_bounds_contain_samples(self):
         for _ in range(10):
@@ -118,7 +139,9 @@ class OverapproximationTest(unittest.TestCase):
     def test_reduce_contains_the_original(self):
         pz = random_set(h=12, q=1)
         reduced = pz.reduce(4, keep_ids=[1])
-        self.assertLessEqual(reduced.G.shape[1], max(4, int(np.any(pz.E[[0]] > 0, axis=0).sum())))
+        self.assertLessEqual(
+            reduced.G.shape[1], max(4, int(np.any(pz.E[[0]] > 0, axis=0).sum()))
+        )
         # Everything in the original set, for a fixed x_1, is in the reduced set for that x_1
         for x1 in (-1.0, -0.2, 0.5, 1.0):
             original = pz.slice(1, x1)
@@ -136,12 +159,17 @@ class OverapproximationTest(unittest.TestCase):
 class CosSinTest(unittest.TestCase):
     def test_contains_cos_and_sin(self):
         for center, radius in ((0.0, 0.3), (1.2, 0.05), (-2.5, 0.6)):
-            angle = PolyZonotope([center], G=[[radius]], E=[[1]], ids=(1,)) + PolyZonotope([0.0], Grest=[[0.01]])
+            angle = PolyZonotope(
+                [center], G=[[radius]], E=[[1]], ids=(1,)
+            ) + PolyZonotope([0.0], Grest=[[0.01]])
             cos_set, sin_set = taylor_cos_sin(angle)
             for x in np.linspace(-1, 1, 41):
                 for y in (-1.0, 0.0, 1.0):
                     theta = center + radius * x + 0.01 * y
-                    for pz, value in ((cos_set, math.cos(theta)), (sin_set, math.sin(theta))):
+                    for pz, value in (
+                        (cos_set, math.cos(theta)),
+                        (sin_set, math.sin(theta)),
+                    ):
                         low, high = pz.slice(1, x).bounds()
                         self.assertLessEqual(low[0] - 1e-12, value)
                         self.assertGreaterEqual(high[0] + 1e-12, value)

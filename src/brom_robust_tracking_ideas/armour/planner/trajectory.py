@@ -59,7 +59,9 @@ class Indeterminates:
         return [self.k(j) for j in range(self.n_joints)]
 
 
-def bernstein_coefficients(q0: float, v0: float, a0: float, q_final: float, t_f: float) -> np.ndarray:
+def bernstein_coefficients(
+    q0: float, v0: float, a0: float, q_final: float, t_f: float
+) -> np.ndarray:
     """
     The six Bernstein coefficients of the trajectory, in normalized time s = t / t_f, that
     starts at (q0, v0, a0) and stops at rest at q_final. They come from the Bernstein
@@ -111,7 +113,10 @@ class JointTrajectoryFamily:
     t_f: float = 1.0
 
     def __post_init__(self):
-        self.q0, self.v0, self.a0 = (np.atleast_1d(np.asarray(x, dtype=float)) for x in (self.q0, self.v0, self.a0))
+        self.q0, self.v0, self.a0 = (
+            np.atleast_1d(np.asarray(x, dtype=float))
+            for x in (self.q0, self.v0, self.a0)
+        )
         n = self.q0.shape[0]
         self.eta = np.broadcast_to(np.asarray(self.eta, dtype=float), (n,)).copy()
         if self.v0.shape != (n,) or self.a0.shape != (n,):
@@ -126,7 +131,11 @@ class JointTrajectoryFamily:
 
     def _power(self, joint: int, k: float) -> np.ndarray:
         beta = bernstein_coefficients(
-            self.q0[joint], self.v0[joint], self.a0[joint], self.q0[joint] + self.eta[joint] * k, self.t_f
+            self.q0[joint],
+            self.v0[joint],
+            self.a0[joint],
+            self.q0[joint] + self.eta[joint] * k,
+            self.t_f,
         )
         return bernstein_to_power(beta)
 
@@ -168,20 +177,41 @@ class JointTrajectoryFamily:
         out = []
         for i in range(n_intervals):
             # s = (i + 1/2) ds + (ds / 2) x_t
-            s = PolyZonotope([(i + 0.5) * ds], G=[[0.5 * ds]], E=[[1]], ids=(self.ids.time,))
-            entry = {"time": (i * ds * self.t_f, (i + 1) * ds * self.t_f), "position": [], "velocity": [], "acceleration": []}
+            s = PolyZonotope(
+                [(i + 0.5) * ds], G=[[0.5 * ds]], E=[[1]], ids=(self.ids.time,)
+            )
+            entry = {
+                "time": (i * ds * self.t_f, (i + 1) * ds * self.t_f),
+                "position": [],
+                "velocity": [],
+                "acceleration": [],
+            }
             for j in range(self.n_joints):
                 base, slope = self._power_affine_in_k(j)
                 k = PolyZonotope([0.0], G=[[1.0]], E=[[1]], ids=(self.ids.k(j),))
-                for key, order, scale in (("position", 0, 1.0), ("velocity", 1, 1.0 / self.t_f), ("acceleration", 2, 1.0 / self.t_f**2)):
-                    pb = np.polynomial.Polynomial(base).deriv(order).coef if order else base
-                    ps = np.polynomial.Polynomial(slope).deriv(order).coef if order else slope
+                for key, order, scale in (
+                    ("position", 0, 1.0),
+                    ("velocity", 1, 1.0 / self.t_f),
+                    ("acceleration", 2, 1.0 / self.t_f**2),
+                ):
+                    pb = (
+                        np.polynomial.Polynomial(base).deriv(order).coef
+                        if order
+                        else base
+                    )
+                    ps = (
+                        np.polynomial.Polynomial(slope).deriv(order).coef
+                        if order
+                        else slope
+                    )
                     entry[key].append(_horner(pb, ps, s, k).scale(scale))
             out.append(entry)
         return out
 
 
-def _horner(base: np.ndarray, slope: np.ndarray, s: PolyZonotope, k: PolyZonotope) -> PolyZonotope:
+def _horner(
+    base: np.ndarray, slope: np.ndarray, s: PolyZonotope, k: PolyZonotope
+) -> PolyZonotope:
     """sum_m (base[m] + k slope[m]) s^m, for sets s and k (exact)."""
     result = PolyZonotope.point([0.0])
     for m in range(len(base) - 1, -1, -1):
@@ -206,6 +236,16 @@ def with_tracking_error(
     """
     position, velocity = [], []
     for j, (qd, vd) in enumerate(zip(desired_position, desired_velocity)):
-        position.append(qd + PolyZonotope([0.0], G=[[position_error[j]]], E=[[1]], ids=(ids.position_error(j),)))
-        velocity.append(vd + PolyZonotope([0.0], G=[[velocity_error[j]]], E=[[1]], ids=(ids.velocity_error(j),)))
+        position.append(
+            qd
+            + PolyZonotope(
+                [0.0], G=[[position_error[j]]], E=[[1]], ids=(ids.position_error(j),)
+            )
+        )
+        velocity.append(
+            vd
+            + PolyZonotope(
+                [0.0], G=[[velocity_error[j]]], E=[[1]], ids=(ids.velocity_error(j),)
+            )
+        )
     return position, velocity

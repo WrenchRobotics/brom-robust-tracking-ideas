@@ -19,7 +19,11 @@ RNG = np.random.default_rng(1)
 
 def family(t_f=1.0):
     return JointTrajectoryFamily(
-        q0=[0.3, -1.1, 2.0], v0=[0.2, -0.4, 0.0], a0=[0.5, 0.0, -1.0], eta=np.pi / 48, t_f=t_f
+        q0=[0.3, -1.1, 2.0],
+        v0=[0.2, -0.4, 0.0],
+        a0=[0.5, 0.0, -1.0],
+        eta=np.pi / 48,
+        t_f=t_f,
     )
 
 
@@ -28,7 +32,9 @@ class BernsteinTest(unittest.TestCase):
         beta = RNG.normal(size=6)
         power = np.polynomial.Polynomial(bernstein_to_power(beta))
         for s in np.linspace(0, 1, 7):
-            expected = sum(b * comb(5, l) * s**l * (1 - s) ** (5 - l) for l, b in enumerate(beta))
+            expected = sum(
+                b * comb(5, l) * s**l * (1 - s) ** (5 - l) for l, b in enumerate(beta)
+            )
             self.assertAlmostEqual(power(s), expected, places=12)
 
     def test_end_conditions(self):
@@ -73,10 +79,18 @@ class ReachableSetTest(unittest.TestCase):
                 i = min(int(t * n_intervals), n_intervals - 1)
                 q, v, a = f.evaluate(k, t)
                 for j in range(3):
-                    for key, value in (("position", q[j]), ("velocity", v[j]), ("acceleration", a[j])):
+                    for key, value in (
+                        ("position", q[j]),
+                        ("velocity", v[j]),
+                        ("acceleration", a[j]),
+                    ):
                         low, high = sets[i][key][j].slice(f.ids.k(j), k[j]).bounds()
-                        self.assertLessEqual(low[0] - 1e-9, value, f"{key} of joint {j} below its set")
-                        self.assertGreaterEqual(high[0] + 1e-9, value, f"{key} of joint {j} above its set")
+                        self.assertLessEqual(
+                            low[0] - 1e-9, value, f"{key} of joint {j} below its set"
+                        )
+                        self.assertGreaterEqual(
+                            high[0] + 1e-9, value, f"{key} of joint {j} above its set"
+                        )
 
     def test_sets_are_exact_at_a_point(self):
         f = family(t_f=2.0)
@@ -102,13 +116,20 @@ class ReachableSetTest(unittest.TestCase):
         widths = []
         for n in (5, 50):
             sets = f.reachable_sets(n)
-            widths.append(max(np.ptp(np.array(s["position"][0].slice(f.ids.k(0), 0.3).bounds())) for s in sets))
+            widths.append(
+                max(
+                    np.ptp(np.array(s["position"][0].slice(f.ids.k(0), 0.3).bounds()))
+                    for s in sets
+                )
+            )
         self.assertLess(widths[1], widths[0])
 
     def test_tracking_error_widens_the_sets(self):
         f = family()
         entry = f.reachable_sets(10)[4]
-        position, velocity = with_tracking_error(entry["position"], entry["velocity"], [0.01] * 3, [0.02] * 3, f.ids)
+        position, velocity = with_tracking_error(
+            entry["position"], entry["velocity"], [0.01] * 3, [0.02] * 3, f.ids
+        )
         for j in range(3):
             low_d, high_d = entry["position"][j].bounds()
             low, high = position[j].bounds()

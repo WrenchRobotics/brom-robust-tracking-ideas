@@ -70,7 +70,9 @@ class PolyZonotope:
             raise ValueError(f"indeterminate ids must be different, got {self.ids}")
         if np.any(self.E < 0):
             raise ValueError("exponents must be non-negative")
-        self.Grest = np.zeros((n, 0)) if self.Grest is None else _as_matrix(self.Grest, n).copy()
+        self.Grest = (
+            np.zeros((n, 0)) if self.Grest is None else _as_matrix(self.Grest, n).copy()
+        )
         self._compact()
 
     # ---------- construction ----------
@@ -115,7 +117,11 @@ class PolyZonotope:
             np.add.at(merged.T, inverse, self.G.T)
             keep = np.any(merged != 0.0, axis=0)
             self.G, self.E = merged[:, keep], unique[:, keep]
-        used = np.any(self.E > 0, axis=1) if self.E.size else np.zeros(len(self.ids), dtype=bool)
+        used = (
+            np.any(self.E > 0, axis=1)
+            if self.E.size
+            else np.zeros(len(self.ids), dtype=bool)
+        )
         if len(self.ids) and not np.all(used):
             self.E = self.E[used]
             self.ids = tuple(i for i, u in zip(self.ids, used) if u)
@@ -138,7 +144,13 @@ class PolyZonotope:
     def __add__(self, other) -> "PolyZonotope":
         """Minkowski sum; with a shared indeterminate, the two sets move together (exact)."""
         if not isinstance(other, PolyZonotope):
-            return PolyZonotope(self.c + np.asarray(other, dtype=float), self.G, self.E, self.ids, self.Grest)
+            return PolyZonotope(
+                self.c + np.asarray(other, dtype=float),
+                self.G,
+                self.E,
+                self.ids,
+                self.Grest,
+            )
         ids = self._merged_ids(self, other)
         return PolyZonotope(
             self.c + other.c,
@@ -161,9 +173,17 @@ class PolyZonotope:
 
     def scale(self, factor) -> "PolyZonotope":
         """Multiply by a scalar, or coordinate by coordinate by a vector (exact)."""
-        f = np.asarray(factor, dtype=float).reshape(-1, 1) if np.ndim(factor) else float(factor)
+        f = (
+            np.asarray(factor, dtype=float).reshape(-1, 1)
+            if np.ndim(factor)
+            else float(factor)
+        )
         return PolyZonotope(
-            self.c * np.asarray(factor, dtype=float), self.G * f, self.E, self.ids, self.Grest * f
+            self.c * np.asarray(factor, dtype=float),
+            self.G * f,
+            self.E,
+            self.ids,
+            self.Grest * f,
         )
 
     def linear_map(self, matrix) -> "PolyZonotope":
@@ -183,20 +203,36 @@ class PolyZonotope:
         a, b = self, other
         n = max(a.dimension, b.dimension)
         if a.dimension not in (1, n) or b.dimension not in (1, n):
-            raise ValueError(f"cannot multiply sets of dimensions {a.dimension} and {b.dimension}")
+            raise ValueError(
+                f"cannot multiply sets of dimensions {a.dimension} and {b.dimension}"
+            )
         ids = self._merged_ids(a, b)
         Ea, Eb = a._with_ids(ids), b._with_ids(ids)
         ga, gb = a.G.shape[1], b.G.shape[1]
         ca, cb = np.broadcast_to(a.c, (n,)), np.broadcast_to(b.c, (n,))
         Ga, Gb = np.broadcast_to(a.G, (n, ga)), np.broadcast_to(b.G, (n, gb))
-        columns = [ca[:, None] * Gb, cb[:, None] * Ga, (Ga[:, :, None] * Gb[:, None, :]).reshape(n, ga * gb)]
-        exponents = [Eb, Ea, (Ea[:, :, None] + Eb[:, None, :]).reshape(len(ids), ga * gb)]
+        columns = [
+            ca[:, None] * Gb,
+            cb[:, None] * Ga,
+            (Ga[:, :, None] * Gb[:, None, :]).reshape(n, ga * gb),
+        ]
+        exponents = [
+            Eb,
+            Ea,
+            (Ea[:, :, None] + Eb[:, None, :]).reshape(len(ids), ga * gb),
+        ]
         # Any product with an independent generator is bounded by a box:
         # |dependent part of a| * rest_b + |dependent part of b| * rest_a + rest_a * rest_b
         rest_a, rest_b = np.abs(a.Grest).sum(axis=1), np.abs(b.Grest).sum(axis=1)
-        dep_a = np.max(np.abs(np.vstack(PolyZonotope(a.c, a.G, a.E, a.ids).bounds())), axis=0)
-        dep_b = np.max(np.abs(np.vstack(PolyZonotope(b.c, b.G, b.E, b.ids).bounds())), axis=0)
-        radius = np.broadcast_to(dep_a * rest_b + dep_b * rest_a + rest_a * rest_b, (n,))
+        dep_a = np.max(
+            np.abs(np.vstack(PolyZonotope(a.c, a.G, a.E, a.ids).bounds())), axis=0
+        )
+        dep_b = np.max(
+            np.abs(np.vstack(PolyZonotope(b.c, b.G, b.E, b.ids).bounds())), axis=0
+        )
+        radius = np.broadcast_to(
+            dep_a * rest_b + dep_b * rest_a + rest_a * rest_b, (n,)
+        )
         return PolyZonotope(
             ca * cb,
             np.hstack(columns),
@@ -256,7 +292,9 @@ class PolyZonotope:
             result = result.slice(i, v)
         return result
 
-    def evaluate(self, values: Mapping[int, float], rest: Optional[Sequence[float]] = None) -> np.ndarray:
+    def evaluate(
+        self, values: Mapping[int, float], rest: Optional[Sequence[float]] = None
+    ) -> np.ndarray:
         """
         The point for given values of every indeterminate (and, if given, of the independent
         factors, in order). Indeterminates not given count as 0, as does ``rest``.
@@ -269,7 +307,9 @@ class PolyZonotope:
             point = point + self.Grest @ np.asarray(rest, dtype=float)
         return point
 
-    def reduce(self, max_generators: int, keep_ids: Iterable[int] = ()) -> "PolyZonotope":
+    def reduce(
+        self, max_generators: int, keep_ids: Iterable[int] = ()
+    ) -> "PolyZonotope":
         """
         Keep at most ``max_generators`` dependent generators, moving the smallest into
         independent generators as a box. Generators that involve an indeterminate in
@@ -279,14 +319,20 @@ class PolyZonotope:
         keep_rows = [self.ids.index(i) for i in keep_ids if i in self.ids]
         if self.G.shape[1] <= max_generators:
             return PolyZonotope(self.c, self.G, self.E, self.ids, self.Grest)
-        protected = np.any(self.E[keep_rows] > 0, axis=0) if keep_rows else np.zeros(self.G.shape[1], dtype=bool)
+        protected = (
+            np.any(self.E[keep_rows] > 0, axis=0)
+            if keep_rows
+            else np.zeros(self.G.shape[1], dtype=bool)
+        )
         norms = np.linalg.norm(self.G, axis=0)
         norms[protected] = np.inf
         order = np.argsort(-norms)
         kept = np.zeros(self.G.shape[1], dtype=bool)
         kept[order[: max(max_generators, int(protected.sum()))]] = True
         kept |= protected
-        moved = PolyZonotope(np.zeros(self.dimension), self.G[:, ~kept], self.E[:, ~kept], self.ids)
+        moved = PolyZonotope(
+            np.zeros(self.dimension), self.G[:, ~kept], self.E[:, ~kept], self.ids
+        )
         low, high = moved.bounds()
         center, radius = (low + high) / 2.0, (high - low) / 2.0
         return PolyZonotope(
@@ -298,7 +344,9 @@ class PolyZonotope:
         )
 
 
-def taylor_cos_sin(angle: PolyZonotope, order: int = 6) -> Tuple[PolyZonotope, PolyZonotope]:
+def taylor_cos_sin(
+    angle: PolyZonotope, order: int = 6
+) -> Tuple[PolyZonotope, PolyZonotope]:
     """
     *Description*
 
