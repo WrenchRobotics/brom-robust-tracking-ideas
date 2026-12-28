@@ -2,15 +2,20 @@
 The trajectory family ARMOUR's planner chooses from, and the joint reachable sets over each
 interval of time (Section V of arXiv:2301.13308), written from the paper.
 
-Each joint follows a degree-5 Bernstein polynomial over the planning horizon ``[0, t_f]``. It
-starts at the joint's current position, velocity and acceleration, and stops at rest (zero
-velocity and acceleration) at ::
+Each joint follows a degree-5 Bernstein polynomial over the planning horizon ``[0, t_f]``, where
+``t = 0`` is now and ``t_f`` is the end of the plan (1 s in the paper). It starts at the joint's
+current position, velocity and acceleration. For each joint j, the plan stops at rest (zero
+velocity and acceleration) at ``t_f``, at a position within ``eta_j`` of where that joint is now ::
 
     q_j(t_f) = q_j(0) + eta_j * k_j,    k_j in [-1, 1]
 
-so each joint has one free parameter, k_j, which the planner optimizes. The robot follows the
-plan for ``t_p`` (the replanning period) and, if no new plan arrives, the rest of it brakes the
-robot to a stop, so every plan ends with a fail-safe.
+Each joint gets its own k_j, and that single number is all the planner chooses for it. The robot
+follows the plan only for ``t_p`` (the replanning period, shorter than ``t_f``); the next plan
+starts from wherever the joint is then. If no new plan arrives, the rest of the current one brakes
+the robot to a stop, so every plan ends with a fail-safe.
+
+The six Bernstein coefficients (control points) are not points the plan passes through at given
+times: they are weights. Only the first and last lie on the curve, at ``t = 0`` and ``t = t_f``.
 
 The horizon is cut into ``n_intervals`` equal intervals. Over each, the desired position,
 velocity and acceleration of every joint, for every k, are polynomial zonotopes in two named
