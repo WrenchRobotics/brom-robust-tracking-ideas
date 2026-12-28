@@ -24,6 +24,28 @@ jobs:
         run: pip install -e ".[test]"
       - name: Run tests
         run: pytest
+  reference:
+    # Cross-checks the planner against zonopy and zonopy-robots, the ARMOUR authors' MIT-licensed
+    # Python code. They need PyTorch, so they are a test reference only, never a dependency.
+    # torch 2.16 dropped torch.jit.script, which zonopy uses, hence the pin.
+    runs-on: ubuntu-latest
+    name: Reference (zonopy)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install Drake, CPU PyTorch and the reference libraries
+        run: |
+          pip install "drake==1.56.0"
+          pip install "torch==2.9.1" --index-url https://download.pytorch.org/whl/cpu
+          pip install "zonopy @ git+https://github.com/roahmlab/zonopy@5deb3cc51f4887f035b15e71923c646b89641bb3" \
+                      "zonopy-robots @ git+https://github.com/roahmlab/zonopy-robots@6a5f3c1049e9dfaa6529a08f0b2fde3997dfb852"
+      - name: Install this package
+        run: pip install -e ".[test]"
+      - name: Run the reference tests
+        # -rs lists skips; the grep fails the job if the reference tests were skipped
+        run: pytest -rs tests/armour/planner/test_against_zonopy.py | tee out.txt && ! grep -q SKIPPED out.txt
   lint:
     runs-on: ubuntu-latest
     steps:
