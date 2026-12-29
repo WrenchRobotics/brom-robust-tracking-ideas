@@ -341,7 +341,7 @@ def box_halfspaces(center, half_extents) -> Tuple[np.ndarray, np.ndarray]:
     return A, b
 
 
-def obstacle_separation(occupancy: PolyZonotope, A, b) -> float:
+def obstacle_separation(occupancy: PolyZonotope, A, b) -> float | np.ndarray:
     """
     *Description*
 
@@ -351,8 +351,11 @@ def obstacle_separation(occupancy: PolyZonotope, A, b) -> float:
     the link cannot touch the obstacle. Zero or less means no guarantee (the set may still be
     clear; the check is conservative). The planner's collision constraint is that this is
     positive, for every link, interval and obstacle, after slicing at the plan's k.
+
+    For a batched set, returns one value per batch member.
     """
     A = np.atleast_2d(np.asarray(A, dtype=float))
     b = np.asarray(b, dtype=float)
     lows = occupancy.linear_map(A).inf()
-    return float(np.max(lows - b))
+    separation = np.max(lows - b, axis=-1)
+    return float(separation) if np.ndim(separation) == 0 else separation
