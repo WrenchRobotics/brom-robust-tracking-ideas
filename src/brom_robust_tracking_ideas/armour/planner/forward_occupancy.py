@@ -341,7 +341,7 @@ def box_halfspaces(center, half_extents) -> Tuple[np.ndarray, np.ndarray]:
     return A, b
 
 
-def obstacle_separation(occupancy: PolyZonotope, A, b):
+def obstacle_separation(occupancy: PolyZonotope, A, b) -> float | np.ndarray:
     """
     *Description*
 
