@@ -41,7 +41,8 @@ class Indeterminates:
     """
     The ids of the named indeterminates, for a robot with ``n_joints`` joints:
     0 is time within an interval, then one k_j per joint, then one position-error and one
-    velocity-error indeterminate per joint (for the tracking-error bound).
+    velocity-error indeterminate per joint (for the tracking-error bound), then three per link
+    for the points of the link's box (for link occupancy).
     """
 
     n_joints: int
@@ -58,6 +59,10 @@ class Indeterminates:
 
     def velocity_error(self, joint: int) -> int:
         return 1 + 2 * self.n_joints + joint
+
+    def link_box(self, link: int, axis: int) -> int:
+        """The indeterminate for where a point sits along one axis of a link's box."""
+        return 1 + 3 * self.n_joints + 3 * link + axis
 
     @property
     def all_k(self) -> List[int]:
