@@ -42,7 +42,7 @@ def estimate_smallest_inertia(
     plant: MultibodyPlant,
     arm: ModelInstanceIndex,
     joints: Sequence,
-    reflected_inertia,
+    reflected_inertia: np.ndarray,
     mass_uncertainty: float,
     samples: int = 200,
     seed: int = 0,
