@@ -205,26 +205,29 @@ class TorqueSets:
     disturbance_bound: np.ndarray
 
     @property
-    def margin(self) -> float:
-        return float(np.linalg.norm(self.disturbance_bound))
+    def margin(self):
+        """||W||, per batch member for batched sets."""
+        m = np.linalg.norm(self.disturbance_bound, axis=-1)
+        return float(m) if np.ndim(m) == 0 else m
 
     def limit_violation(self, effort_limits, k_values=None) -> np.ndarray:
         """
         How far each joint's torque can exceed its limit (positive = may exceed), after slicing
         at ``k_values`` (a mapping from k ids to values) if given: max(sup tau_j + margin - limit,
-        -limit - (inf tau_j - margin)).
+        -limit - (inf tau_j - margin)). Shape (..., n_joints).
         """
+        margin = np.asarray(self.margin)
         out = []
         for j, tau in enumerate(self.nominal):
             t = tau.slice_many(k_values) if k_values else tau
             low, high = t.bounds()
             out.append(
-                max(
-                    high[0] + self.margin - effort_limits[j],
-                    -effort_limits[j] - (low[0] - self.margin),
+                np.maximum(
+                    high[..., 0] + margin - effort_limits[j],
+                    -effort_limits[j] - (low[..., 0] - margin),
                 )
             )
-        return np.array(out)
+        return np.stack(out, axis=-1)
 
 
 def reference_sets(
@@ -370,19 +373,22 @@ def torque_sets(
                 for i in range(n)
             ]
 
-    nominal, W = [], np.zeros(n)
+    nominal, W = [], []
     for j in range(n):
         total = vdot_a[j].scale(model.reflected_inertia[j]) + v[j].scale(
             model.damping[j]
         )
+        w_j = 0.0
         for b in range(nl):
             for k in range(7):
                 t = per_param[b, k][j]
                 total = total + t
                 if model.relative_uncertainty[b, k] > 0:
                     low, high = t.bounds()
-                    W[j] += model.relative_uncertainty[b, k] * max(
-                        abs(low[0]), abs(high[0])
+                    w_j = w_j + model.relative_uncertainty[b, k] * np.maximum(
+                        np.abs(low[..., 0]), np.abs(high[..., 0])
                     )
         nominal.append(_red(total, N, K))
+        W.append(np.asarray(w_j, dtype=float))
+    W = np.stack(np.broadcast_arrays(*W), axis=-1)
     return TorqueSets(nominal, W)

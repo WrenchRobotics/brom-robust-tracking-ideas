@@ -220,6 +220,54 @@ class JointTrajectoryFamily:
             out.append(entry)
         return out
 
+    def batched_reachable_sets(self, n_intervals: int) -> Dict[str, object]:
+        """
+        *Description*
+
+        The same sets as ``reachable_sets``, with every interval as one batch member (see
+        ``PolyZonotope``), so the sets of all intervals are computed and carried through the
+        planner at once.
+
+        *Returns*
+
+        A dict with "position", "velocity" and "acceleration", each a list (one per joint) of
+        one-dimensional sets with batch shape (n_intervals,), and "times", an array of shape
+        (n_intervals, 2) of each interval's start and end.
+        """
+        if n_intervals < 1:
+            raise ValueError("n_intervals must be at least 1")
+        ds = 1.0 / n_intervals
+        middles = (np.arange(n_intervals) + 0.5) * ds
+        s = PolyZonotope(
+            middles[:, None],
+            G=np.full((n_intervals, 1, 1), 0.5 * ds),
+            E=[[1]],
+            ids=(self.ids.time,),
+        )
+        out = {
+            "times": np.column_stack([middles - 0.5 * ds, middles + 0.5 * ds])
+            * self.t_f,
+            "position": [],
+            "velocity": [],
+            "acceleration": [],
+        }
+        for j in range(self.n_joints):
+            base, slope = self._power_affine_in_k(j)
+            k = PolyZonotope([0.0], G=[[1.0]], E=[[1]], ids=(self.ids.k(j),))
+            for key, order, scale in (
+                ("position", 0, 1.0),
+                ("velocity", 1, 1.0 / self.t_f),
+                ("acceleration", 2, 1.0 / self.t_f**2),
+            ):
+                pb = np.polynomial.Polynomial(base).deriv(order).coef if order else base
+                ps = (
+                    np.polynomial.Polynomial(slope).deriv(order).coef
+                    if order
+                    else slope
+                )
+                out[key].append(_horner(pb, ps, s, k).scale(scale))
+        return out
+
 
 def _horner(
     base: np.ndarray, slope: np.ndarray, s: PolyZonotope, k: PolyZonotope
