@@ -1,0 +1,198 @@
+"""
+Torque sets, checked against the tracking controller itself: at sampled times, plans and
+tracking errors, the controller's nominal torque must lie in the planner's set, and its
+disturbance bound must be below the planner's.
+"""
+
+import unittest
+
+import numpy as np
+from pydrake.math import RigidTransform, RollPitchYaw
+from pydrake.multibody.plant import MultibodyPlant
+from pydrake.multibody.tree import (
+    FixedOffsetFrame,
+    RevoluteJoint,
+    RotationalInertia,
+    SpatialInertia,
+)
+
+from brom_robust_tracking_ideas.armour import RobustTrackingArmController
+from brom_robust_tracking_ideas.armour.planner.dynamics import (
+    TorqueModel,
+    reference_sets,
+    torque_sets,
+)
+from brom_robust_tracking_ideas.armour.planner.forward_occupancy import (
+    forward_kinematics,
+)
+from brom_robust_tracking_ideas.armour.planner.trajectory import JointTrajectoryFamily
+
+RNG = np.random.default_rng(4)
+
+JOINTS = [
+    ([0.0, 0.0, 1.0], RollPitchYaw(0.0, 0.0, 0.0), [0.0, 0.0, 0.10]),
+    ([0.0, 1.0, 0.0], RollPitchYaw(0.3, 0.0, 0.2), [0.02, 0.0, 0.25]),
+    ([1.0, 0.0, 0.0], RollPitchYaw(0.0, -0.4, 0.1), [0.0, 0.03, 0.30]),
+]
+
+
+def make_arm():
+    plant = MultibodyPlant(0.0)
+    arm = plant.AddModelInstance("arm")
+    bodies = [
+        plant.AddRigidBody(
+            "base", arm, SpatialInertia.SolidBoxWithMass(2.0, 0.1, 0.1, 0.1)
+        )
+    ]
+    for i in range(len(JOINTS)):
+        inertia = SpatialInertia.MakeFromCentralInertia(
+            1.0 + 0.3 * i,
+            [0.01, -0.005, 0.12],
+            RotationalInertia(0.010, 0.012, 0.004, 0.0005, -0.0003, 0.0004),
+        )
+        bodies.append(plant.AddRigidBody(f"link{i}", arm, inertia))
+    plant.WeldFrames(
+        plant.world_frame(),
+        bodies[0].body_frame(),
+        RigidTransform(RollPitchYaw(0.1, 0.2, 0.3), [0.1, -0.2, 0.05]),
+    )
+    joints = []
+    for i, (axis, rpy, offset) in enumerate(JOINTS):
+        F = plant.AddFrame(
+            FixedOffsetFrame(
+                f"F{i}", bodies[i].body_frame(), RigidTransform(rpy, offset)
+            )
+        )
+        M = plant.AddFrame(
+            FixedOffsetFrame(
+                f"M{i}",
+                bodies[i + 1].body_frame(),
+                RigidTransform(RollPitchYaw(0.05 * i, 0.0, -0.1), [0.0, 0.01, -0.02]),
+            )
+        )
+        joint = plant.AddJoint(RevoluteJoint(f"joint{i}", F, M, axis, 0.1 * (i + 1)))
+        actuator = plant.AddJointActuator(f"motor{i}", joint, 50.0 - 10 * i)
+        actuator.set_default_rotor_inertia(1e-4)
+        actuator.set_default_gear_ratio(10.0 + i)
+        joints.append(joint)
+    # A gripper welded to the last link, so a moving link that is not a joint's child is covered
+    gripper = plant.AddRigidBody(
+        "gripper", arm, SpatialInertia.SolidBoxWithMass(0.4, 0.05, 0.08, 0.04)
+    )
+    plant.WeldFrames(
+        bodies[-1].body_frame(),
+        gripper.body_frame(),
+        RigidTransform(RollPitchYaw(0.0, 0.2, 0.0), [0.06, 0.0, 0.0]),
+    )
+    plant.Finalize()
+    return plant, arm, joints
+
+
+class TorqueModelTest(unittest.TestCase):
+    def test_reads_the_controller(self):
+        plant, arm, joints = make_arm()
+        controller = RobustTrackingArmController(plant, arm, mass_uncertainty=0.03)
+        model = TorqueModel.from_controller(controller)
+        names = [body.name() for body in controller.links]
+        self.assertIn("gripper", names)
+        self.assertEqual(model.link_parent[names.index("gripper")], 2)
+        np.testing.assert_allclose(model.effort_limits, [50.0, 40.0, 30.0])
+        self.assertTrue(np.all(model.reflected_inertia > 0))
+
+
+class TorqueSetTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.plant, cls.arm, cls.joints = make_arm()
+        cls.controller = RobustTrackingArmController(
+            cls.plant, cls.arm, K_r=5.0, mass_uncertainty=0.03
+        )
+        cls.model = TorqueModel.from_controller(cls.controller)
+        cls.family = JointTrajectoryFamily(
+            q0=[0.4, -0.8, 1.2],
+            v0=[0.3, -0.2, 0.1],
+            a0=[0.5, 0.2, -0.4],
+            eta=np.pi / 48,
+        )
+        cls.n_intervals, cls.eps_p, cls.eps_v = 10, 0.0125, 0.025
+        sets = cls.family.reachable_sets(cls.n_intervals)
+        ids = cls.family.ids
+        cls.checked = [1, 6]
+        cls.torques = {}
+        for i in cls.checked:
+            q, v, v_a, vdot_a = reference_sets(
+                sets[i]["position"],
+                sets[i]["velocity"],
+                sets[i]["acceleration"],
+                [cls.eps_p] * 3,
+                [cls.eps_v] * 3,
+                cls.model.K_r,
+                ids,
+            )
+            poses = forward_kinematics(cls.model.chain, q, keep_ids=ids.all_k)
+            cls.torques[i] = torque_sets(
+                cls.model, poses, v, v_a, vdot_a, keep_ids=ids.all_k
+            )
+
+    def sample(self, i, k):
+        """A point of the interval: the controller's torque and disturbance bound there."""
+        t = RNG.uniform(i / self.n_intervals, (i + 1) / self.n_intervals)
+        q_d, v_d, a_d = self.family.evaluate(k, t)
+        e = self.eps_p * RNG.uniform(-1, 1, 3)
+        e_dot = self.eps_v * RNG.uniform(-1, 1, 3)
+        q, v = q_d - e, v_d - e_dot
+        K_r = self.model.K_r
+        return self.controller.calc_nominal_torque_and_disturbance_bound(
+            q, v, v_d + K_r * e, a_d + K_r * e_dot
+        )
+
+    def test_nominal_torque_is_in_its_set(self):
+        ids = self.family.ids
+        for _ in range(8):
+            k = RNG.uniform(-1, 1, 3)
+            for i in self.checked:
+                sliced = [
+                    t.slice_many({ids.k(j): k[j] for j in range(3)})
+                    for t in self.torques[i].nominal
+                ]
+                bounds = [s.bounds() for s in sliced]
+                for _ in range(6):
+                    tau, _ = self.sample(i, k)
+                    for j in range(3):
+                        low, high = bounds[j]
+                        self.assertLessEqual(
+                            low[0] - 1e-9, tau[j], f"joint {j}, interval {i}"
+                        )
+                        self.assertGreaterEqual(
+                            high[0] + 1e-9, tau[j], f"joint {j}, interval {i}"
+                        )
+
+    def test_disturbance_bound_covers_the_controllers(self):
+        for _ in range(30):
+            k = RNG.uniform(-1, 1, 3)
+            for i in self.checked:
+                _, w_M = self.sample(i, k)
+                self.assertTrue(np.all(w_M <= self.torques[i].disturbance_bound + 1e-9))
+
+    def test_sets_are_tight_enough_to_plan_with(self):
+        ids = self.family.ids
+        sliced = [
+            t.slice_many({ids.k(j): 0.0 for j in range(3)})
+            for t in self.torques[6].nominal
+        ]
+        widths = [np.ptp(np.array(s.bounds())) for s in sliced]
+        # A few N m at most, against limits of 30 to 50 N m
+        self.assertLess(max(widths), 5.0)
+
+    def test_limit_violation(self):
+        torques = self.torques[6]
+        ok = torques.limit_violation(self.model.effort_limits)
+        self.assertTrue(
+            np.all(ok < 0), "the plans are gentle, so every limit should hold"
+        )
+        tight = torques.limit_violation(np.full(3, 1e-3))
+        self.assertTrue(np.any(tight > 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
