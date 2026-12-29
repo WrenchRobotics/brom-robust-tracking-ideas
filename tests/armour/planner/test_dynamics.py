@@ -36,8 +36,8 @@ JOINTS = [
 ]
 
 
-def make_arm():
-    plant = MultibodyPlant(0.0)
+def make_arm(time_step=0.0, gear_ratio=None):
+    plant = MultibodyPlant(time_step)
     arm = plant.AddModelInstance("arm")
     bodies = [
         plant.AddRigidBody(
@@ -73,7 +73,7 @@ def make_arm():
         joint = plant.AddJoint(RevoluteJoint(f"joint{i}", F, M, axis, 0.1 * (i + 1)))
         actuator = plant.AddJointActuator(f"motor{i}", joint, 50.0 - 10 * i)
         actuator.set_default_rotor_inertia(1e-4)
-        actuator.set_default_gear_ratio(10.0 + i)
+        actuator.set_default_gear_ratio(10.0 + i if gear_ratio is None else gear_ratio)
         joints.append(joint)
     # A gripper welded to the last link, so a moving link that is not a joint's child is covered
     gripper = plant.AddRigidBody(

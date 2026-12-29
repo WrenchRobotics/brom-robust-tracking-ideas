@@ -269,6 +269,8 @@ class ArmourPlanner:
         ).copy()
         self.settings = settings or PlannerSettings()
         self.obstacles = [self._check_obstacle(A, b) for A, b in obstacles]
+        #: Compute link occupancy even without obstacles (for drawing it)
+        self.compute_occupancy = False
 
     @property
     def n_joints(self) -> int:
@@ -314,7 +316,7 @@ class ArmourPlanner:
         torques = torque_sets(self.model, poses, v, v_a, vdot_a, s.max_generators, keep)
         occupancy = (
             link_occupancy(self.chain, poses, ids, s.max_generators, keep)
-            if self.obstacles
+            if self.obstacles or self.compute_occupancy
             else []
         )
         return PlanSets(family, desired["times"], q, v, torques, occupancy)
