@@ -247,10 +247,15 @@ class ArmChain:
 
 @dataclass
 class LinkPoses:
-    """Each link's (child body's) orientation and position, as sets."""
+    """
+    Each link's (child body's) orientation and position, as sets, and each joint's frame M
+    (the frame on the child that turns with the joint), used by the dynamics.
+    """
 
     rotations: List[Matrix]
     positions: List[Vector]
+    joint_rotations: List[Matrix] = field(default_factory=list)
+    joint_positions: List[Vector] = field(default_factory=list)
 
 
 def forward_kinematics(
@@ -271,7 +276,7 @@ def forward_kinematics(
         raise ValueError(f"need {chain.n_joints} joint angles, got {len(joint_angles)}")
     R = constant_matrix(chain.R_WB)
     p = constant_vector(chain.p_WB)
-    rotations, positions = [], []
+    rotations, positions, joint_rotations, joint_positions = [], [], [], []
     for joint, angle in zip(chain.joints, joint_angles):
         p = vector_sum(p, matrix_times_constant_vector(R, joint.p_PF))
         R = matrix_times_constant(R, joint.R_PF)
@@ -282,11 +287,13 @@ def forward_kinematics(
             max_generators,
             keep_ids,
         )
+        joint_rotations.append(R)
+        joint_positions.append(p)
         p = vector_sum(p, matrix_times_constant_vector(R, joint.p_MC))
         R = matrix_times_constant(R, joint.R_MC)
         rotations.append(R)
         positions.append(p)
-    return LinkPoses(rotations, positions)
+    return LinkPoses(rotations, positions, joint_rotations, joint_positions)
 
 
 def link_occupancy(
