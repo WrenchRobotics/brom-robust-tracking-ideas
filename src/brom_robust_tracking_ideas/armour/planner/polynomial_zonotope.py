@@ -96,6 +96,32 @@ class PolyZonotope:
             return cls(center, Grest=np.diag(radius))
         return cls(center, G=radius.reshape(-1, 1), E=[[1]], ids=(id,))
 
+    @classmethod
+    def stack(cls, parts: Sequence["PolyZonotope"]) -> "PolyZonotope":
+        """
+        The sets one above the other, as one set whose coordinates are theirs in order. Shared
+        indeterminates stay shared, so the coordinates keep moving together (exact).
+        """
+        ids = tuple(dict.fromkeys(i for part in parts for i in part.ids))
+        n = sum(part.dimension for part in parts)
+        c, G, E, Grest, row = np.zeros(n), [], [], [], 0
+        for part in parts:
+            rows = slice(row, row + part.dimension)
+            c[rows] = part.c
+            block = np.zeros((n, part.G.shape[1]))
+            block[rows] = part.G
+            G.append(block)
+            E.append(part._with_ids(ids))
+            rest = np.zeros((n, part.Grest.shape[1]))
+            rest[rows] = part.Grest
+            Grest.append(rest)
+            row += part.dimension
+        return cls(c, np.hstack(G), np.hstack(E), ids, np.hstack(Grest))
+
+    def component(self, index: int) -> "PolyZonotope":
+        """One coordinate, as a one-dimensional set (exact)."""
+        return self.linear_map(np.eye(self.dimension)[[index]])
+
     @property
     def dimension(self) -> int:
         return self.c.shape[0]
@@ -311,10 +337,11 @@ class PolyZonotope:
         self, max_generators: int, keep_ids: Iterable[int] = ()
     ) -> "PolyZonotope":
         """
-        Keep at most ``max_generators`` dependent generators, moving the smallest into
-        independent generators as a box. Generators that involve an indeterminate in
-        ``keep_ids`` (such as the trajectory parameters, which the planner slices) are always
-        kept.
+        Keep at most ``max_generators`` dependent generators, moving the rest into
+        independent generators as a box (always sound; it only loses precision), together with
+        the independent generators already there, so at most one per coordinate remains. Generators
+        that involve an indeterminate in ``keep_ids`` (such as the trajectory parameters, which
+        the planner slices) are kept first, largest first; the others fill any room left.
         """
         keep_rows = [self.ids.index(i) for i in keep_ids if i in self.ids]
         if self.G.shape[1] <= max_generators:
@@ -325,27 +352,32 @@ class PolyZonotope:
             else np.zeros(self.G.shape[1], dtype=bool)
         )
         norms = np.linalg.norm(self.G, axis=0)
-        norms[protected] = np.inf
-        order = np.argsort(-norms)
+        # Protected generators rank above every other, then by size
+        order = np.lexsort((-norms, ~protected))
         kept = np.zeros(self.G.shape[1], dtype=bool)
-        kept[order[: max(max_generators, int(protected.sum()))]] = True
-        kept |= protected
+        kept[order[:max_generators]] = True
         moved = PolyZonotope(
             np.zeros(self.dimension), self.G[:, ~kept], self.E[:, ~kept], self.ids
         )
         low, high = moved.bounds()
         center, radius = (low + high) / 2.0, (high - low) / 2.0
+        # The independent generators are all independent factors, so one box per coordinate
+        # contains them all
+        radius = radius + np.abs(self.Grest).sum(axis=1)
         return PolyZonotope(
             self.c + center,
             self.G[:, kept],
             self.E[:, kept],
             self.ids,
-            np.hstack([self.Grest, np.diag(radius)]),
+            np.diag(radius),
         )
 
 
 def taylor_cos_sin(
-    angle: PolyZonotope, order: int = 6
+    angle: PolyZonotope,
+    order: int = 6,
+    max_generators: Optional[int] = None,
+    keep_ids: Iterable[int] = (),
 ) -> Tuple[PolyZonotope, PolyZonotope]:
     """
     *Description*
@@ -354,7 +386,8 @@ def taylor_cos_sin(
     angles: a Taylor polynomial about the center, in the set minus its center, plus the
     Lagrange remainder as an independent generator. Every derivative of cos and sin is bounded
     by 1, so the remainder is at most r^(order + 1) / (order + 1)!, with r the largest distance
-    from the center.
+    from the center. With ``max_generators``, every power is reduced (see ``reduce``) as it is
+    built, keeping generators of ``keep_ids`` first.
     """
     if angle.dimension != 1:
         raise ValueError("taylor_cos_sin takes a one-dimensional set")
@@ -371,8 +404,13 @@ def taylor_cos_sin(
     power = PolyZonotope.point([1.0])
     for m in range(1, order + 1):
         power = power * offset
+        if max_generators is not None:
+            power = power.reduce(max_generators, keep_ids)
         cos_set = cos_set + power.scale(cos_derivatives[m % 4] / math.factorial(m))
         sin_set = sin_set + power.scale(sin_derivatives[m % 4] / math.factorial(m))
+    if max_generators is not None:
+        cos_set = cos_set.reduce(max_generators, keep_ids)
+        sin_set = sin_set.reduce(max_generators, keep_ids)
     remainder = r ** (order + 1) / math.factorial(order + 1)
     if remainder > 0:
         cos_set = cos_set + PolyZonotope(np.zeros(1), Grest=[[remainder]])

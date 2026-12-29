@@ -139,14 +139,18 @@ class OverapproximationTest(unittest.TestCase):
     def test_reduce_contains_the_original(self):
         pz = random_set(h=12, q=1)
         reduced = pz.reduce(4, keep_ids=[1])
-        self.assertLessEqual(
-            reduced.G.shape[1], max(4, int(np.any(pz.E[[0]] > 0, axis=0).sum()))
-        )
+        self.assertLessEqual(reduced.G.shape[1], 4)
         # Everything in the original set, for a fixed x_1, is in the reduced set for that x_1
         for x1 in (-1.0, -0.2, 0.5, 1.0):
             original = pz.slice(1, x1)
             points = samples(original, 300)
             self.assert_contains(reduced.slice(1, x1), points)
+
+    def test_reduce_boxes_independent_generators(self):
+        pz = random_set(n=2, h=12, q=6)
+        reduced = pz.reduce(3)
+        self.assertLessEqual(reduced.Grest.shape[1], 2)
+        self.assert_contains(reduced, samples(pz))
 
     def test_reduce_keeps_generators_of_kept_ids(self):
         pz = random_set(h=12)
