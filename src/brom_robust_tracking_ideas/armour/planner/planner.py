@@ -180,8 +180,9 @@ class PlannerSettings:
         (the obstacle checks), or None for ``max_generators``
         (0 keeps none, so the occupancy is boxes only). Generators that are not kept
         become a box that choosing a plan cannot narrow, and on a 7-joint arm that box grows
-        toward the end of each plan; keeping 40 instead of 10 makes the hand's set about a
-        quarter smaller there, for about twice the time to build the occupancy.
+        toward the end of each plan. On CornellTech2's Gen3, keeping 40 instead of 10 makes
+        the hand's set about a fifth smaller there (0.73 m to 0.59 m across), for about twice
+        the time to build the occupancy.
     """
 
     t_f: float = 1.0
@@ -193,6 +194,20 @@ class PlannerSettings:
     max_solve_seconds: Optional[float] = 10.0
     # Last, so that positional calls written before it keep their meaning
     occupancy_max_generators: Optional[int] = 40
+
+    def __post_init__(self):
+        for name in ("max_generators", "occupancy_max_generators"):
+            value = getattr(self, name)
+            if name == "occupancy_max_generators" and value is None:
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, np.integer))
+                or value < 0
+            ):
+                raise ValueError(
+                    f"{name} must be a whole number of 0 or more, not {value!r}"
+                )
 
 
 @dataclass

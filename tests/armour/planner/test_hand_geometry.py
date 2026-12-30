@@ -8,12 +8,14 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from pydrake.geometry import Ellipsoid, SceneGraph
+from pydrake.geometry import Box, Ellipsoid, HalfSpace, SceneGraph
 from pydrake.math import RigidTransform, RollPitchYaw
 
 from brom_robust_tracking_ideas.armour.planner.performer import (
     create_performer,
     link_boxes_from_kinematics,
+    LIMIT_MARGIN_RADIANS,
+    _shape_extents,
     link_boxes_from_scene_graph,
     matching_joints,
     sampling_range,
@@ -240,6 +242,14 @@ class ControllerFrameTest(unittest.TestCase):
         np.testing.assert_allclose(upper, -1.0)
 
 
+class ShapeTest(unittest.TestCase):
+    def test_an_ellipsoid_is_read(self):
+        center, half = _shape_extents(Ellipsoid(0.1, 0.2, 0.3))
+        np.testing.assert_allclose(center, 0.0)
+        np.testing.assert_allclose(half, [0.1, 0.2, 0.3])
+        self.assertIsNone(_shape_extents(HalfSpace()))
+
+
 class StrictGeometryTest(unittest.TestCase):
     def setUp(self):
         self.plant, self.arm, self.joints = test_dynamics.make_arm(
@@ -256,8 +266,8 @@ class StrictGeometryTest(unittest.TestCase):
         )
 
     def test_a_shape_that_cannot_be_read_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "Ellipsoid"):
-            self.build(gripper_shape=Ellipsoid(0.03, 0.04, 0.02))
+        with self.assertRaisesRegex(ValueError, "HalfSpace"):
+            self.build(gripper_shape=HalfSpace())
 
     def test_a_joint_without_geometry_is_refused(self):
         with self.assertRaisesRegex(
@@ -342,6 +352,111 @@ class MovingAttachmentTest(unittest.TestCase):
             self.assertTrue(inside(pad, tight), f"pad at {angle:.2f} rad")
 
 
+def attachment_arm(kind):
+    """One revolute arm joint whose link carries a box on a joint of the given kind."""
+    from pydrake.multibody.plant import CoulombFriction, MultibodyPlant
+    from pydrake.multibody.tree import (
+        BallRpyJoint,
+        FixedOffsetFrame,
+        PrismaticJoint,
+        RevoluteJoint,
+        SpatialInertia,
+        UniversalJoint,
+    )
+
+    scene_graph, plant = SceneGraph(), MultibodyPlant(0.0)
+    plant.RegisterAsSourceForSceneGraph(scene_graph)
+    inertia = SpatialInertia.SolidBoxWithMass(1.0, 0.1, 0.1, 0.1)
+    base, link, attachment = (
+        plant.AddRigidBody(name, inertia) for name in ("base", "link", "attachment")
+    )
+    plant.WeldFrames(plant.world_frame(), base.body_frame())
+    joint = plant.AddJoint(
+        RevoluteJoint("joint0", base.body_frame(), link.body_frame(), [0.0, 0.0, 1.0])
+    )
+    F = plant.AddFrame(
+        FixedOffsetFrame(
+            "F",
+            link.body_frame(),
+            RigidTransform(RollPitchYaw(0.3, -0.2, 0.5), [0.1, 0.05, 0.2]),
+        )
+    )
+    M = plant.AddFrame(
+        FixedOffsetFrame(
+            "M",
+            attachment.body_frame(),
+            RigidTransform(RollPitchYaw(-0.4, 0.1, 0.2), [0.02, -0.03, 0.01]),
+        )
+    )
+    axis = np.array([0.3, 0.8, 0.52]) / np.linalg.norm([0.3, 0.8, 0.52])
+    make = {
+        "revolute": lambda: RevoluteJoint("a", F, M, axis, -0.4, 1.1),
+        "prismatic": lambda: PrismaticJoint("a", F, M, [0.6, 0.0, 0.8], -0.05, 0.08),
+        "ball_rpy": lambda: BallRpyJoint("a", F, M),
+        "universal": lambda: UniversalJoint("a", F, M),
+    }
+    moving = plant.AddJoint(make[kind]())
+    friction = CoulombFriction()
+    plant.RegisterCollisionGeometry(
+        link, RigidTransform([0.0, 0.0, 0.1]), Box(0.05, 0.05, 0.2), "link", friction
+    )
+    X_AG = RigidTransform(RollPitchYaw(0.2, 0.3, 0.0), [0.03, 0.0, 0.06])
+    plant.RegisterCollisionGeometry(
+        attachment, X_AG, Box(0.02, 0.04, 0.1), "box", friction
+    )
+    plant.Finalize()
+    return plant, scene_graph, joint, moving, attachment, X_AG
+
+
+class AttachmentJointTest(unittest.TestCase):
+    def check(self, kind, overshoot=0.0):
+        plant, scene_graph, joint, moving, attachment, X_AG = attachment_arm(kind)
+        box = link_boxes_from_scene_graph(plant, scene_graph, [joint], strict=True)[0]
+        lower = np.where(
+            np.isfinite(moving.position_lower_limits()),
+            moving.position_lower_limits() - overshoot,
+            -np.pi,
+        )
+        upper = np.where(
+            np.isfinite(moving.position_upper_limits()),
+            moving.position_upper_limits() + overshoot,
+            np.pi,
+        )
+        context = plant.CreateDefaultContext()
+        rng = np.random.default_rng(3)
+        corners = SIGNS * [0.01, 0.02, 0.05]
+        for sample in range(500):
+            q = rng.uniform(lower, upper)
+            if sample < 2:
+                q = (lower, upper)[sample]  # the padded limits themselves
+            plant.SetPositions(
+                context, np.concatenate([[rng.uniform(-np.pi, np.pi)], q])
+            )
+            X = (
+                plant.EvalBodyPoseInWorld(context, joint.child_body()).inverse()
+                @ plant.EvalBodyPoseInWorld(context, attachment)
+                @ X_AG
+            )
+            points = (X.rotation().matrix() @ corners.T).T + X.translation()
+            self.assertTrue(inside(points, box), f"{kind} at {np.round(q, 3)}")
+
+    def test_revolute(self):
+        self.check("revolute")
+
+    def test_prismatic(self):
+        self.check("prismatic")
+
+    def test_ball(self):
+        self.check("ball_rpy")
+
+    def test_universal(self):
+        self.check("universal")
+
+    def test_a_little_past_the_limits(self):
+        # Drake enforces joint limits softly; the bound allows for a small overshoot
+        self.check("revolute", overshoot=0.9 * LIMIT_MARGIN_RADIANS)
+
+
 class OccupancyGeneratorsTest(unittest.TestCase):
     def sets(self, occupancy_max_generators):
         plant, arm, joints = test_dynamics.make_arm(gear_ratio=GEAR_RATIO)
@@ -400,6 +515,23 @@ class OccupancyGeneratorsTest(unittest.TestCase):
     def test_zero_means_no_dependent_generators(self):
         _, _, _, sets = self.sets(0)
         self.assertEqual(sets.occupancy[-1].G.shape[-1], 0)
+
+    def test_generator_counts_are_checked(self):
+        for name, value in (
+            ("max_generators", -1),
+            ("occupancy_max_generators", -1),
+            ("occupancy_max_generators", 1.5),
+            ("max_generators", True),
+        ):
+            with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                PlannerSettings(**{name: value})
+        PlannerSettings(occupancy_max_generators=None)
+        PlannerSettings(occupancy_max_generators=0)
+
+    def test_reduce_refuses_a_negative_count(self):
+        _, _, _, sets = self.sets(None)
+        with self.assertRaises(ValueError):
+            sets.occupancy[-1].reduce(-1)
 
     def test_existing_positional_settings_keep_their_meaning(self):
         settings = PlannerSettings(1.0, 50, 0.1, 10, 6, 1e-3, 10.0)

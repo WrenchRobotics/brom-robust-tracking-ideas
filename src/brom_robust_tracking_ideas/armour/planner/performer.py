@@ -355,10 +355,10 @@ def create_performer(
         guessed. Each box is re-expressed in the frame of ``plant``'s body for the same joint,
         measured from the arm's base (``body_frame_mappings``), so the two models' body and
         joint frames may differ; models that aren't the same arm are refused. A scene graph
-        or arm without a geometry plant is refused. The arm's joints are matched by name within that instance. On CornellTech2's
-        Gen3, the hand's box shrinks from the default 0.30 m cube to about 0.15 x 0.08 x 0.21 m
-        (more with the gripper's fingers bounded over their motion). Ignored when ``link_boxes``
-        is given.
+        or arm without a geometry plant is refused. The arm's joints are matched by name
+        within that instance. On CornellTech2's Gen3, the hand's box shrinks from the default
+        0.30 m cube to 0.24 x 0.08 x 0.29 m, with the gripper's fingers covered over their whole
+        travel. Ignored when ``link_boxes`` is given.
     """
     controller = RobustTrackingArmController(
         plant,
@@ -641,8 +641,10 @@ def matching_joints(
 
 def _shape_extents(shape):
     """A shape's box in its own frame, as (center, half extents), or None if it can't be read."""
-    from pydrake.geometry import Box, Capsule, Convex, Cylinder, Mesh, Sphere
+    from pydrake.geometry import Box, Capsule, Convex, Cylinder, Ellipsoid, Mesh, Sphere
 
+    if isinstance(shape, Ellipsoid):
+        return np.zeros(3), np.array([shape.a(), shape.b(), shape.c()])
     if isinstance(shape, Box):
         return np.zeros(3), np.array([shape.width(), shape.depth(), shape.height()]) / 2
     if isinstance(shape, Sphere):
@@ -693,10 +695,25 @@ def _scaled_box(matrix, interval, low, high):
     return np.minimum(*lows), np.maximum(*highs)
 
 
+#: How far past its position limits a moving attachment's joint is assumed to go: Drake's
+#: discrete solver enforces joint limits softly, so a joint can overshoot them a little.
+LIMIT_MARGIN_RADIANS = 0.02
+LIMIT_MARGIN_METERS = 0.002
+
+
+def _padded_limits(joint, margin: float):
+    """A joint's position limits, each widened by ``margin`` (infinite ones stay infinite)."""
+    return (
+        joint.position_lower_limits()[0] - margin,
+        joint.position_upper_limits()[0] + margin,
+    )
+
+
 def _through_joint(joint, low, high):
     """
     The box, in a joint's parent-side frame, around the points [low, high] of its child-side
-    frame, over every position the joint allows.
+    frame, over every position the joint allows, and a little past its limits (see
+    ``LIMIT_MARGIN_RADIANS``).
     """
     kind = joint.type_name()
     if kind == "weld":
@@ -712,7 +729,7 @@ def _through_joint(joint, low, high):
             ]
         )
         sine, one_minus_cosine = _sin_cos_ranges(
-            joint.position_lower_limits()[0], joint.position_upper_limits()[0]
+            *_padded_limits(joint, LIMIT_MARGIN_RADIANS)
         )
         # R = I + sin(q) K + (1 - cos(q)) K^2, with each term bounded on its own
         terms = [
@@ -722,7 +739,7 @@ def _through_joint(joint, low, high):
         return low + sum(t[0] for t in terms), high + sum(t[1] for t in terms)
     if kind == "prismatic":
         axis = np.asarray(joint.translation_axis(), dtype=float)
-        limits = (joint.position_lower_limits()[0], joint.position_upper_limits()[0])
+        limits = _padded_limits(joint, LIMIT_MARGIN_METERS)
         if not np.all(np.isfinite(limits)):
             raise ValueError(
                 f"joint {joint.name()!r} slides without limits, so what it carries can't be bounded"
@@ -746,12 +763,13 @@ def link_boxes_from_scene_graph(
 
     One box per joint, in the frame of the body it moves, around the collision geometry of every
     body that moves with it: the box around each geometry's own bounding box. Boxes, spheres,
-    cylinders, capsules, meshes and convex meshes are read.
+    ellipsoids, cylinders, capsules, meshes and convex meshes are read.
 
     Bodies welded to that body (such as a gripper's base) are taken where they are. Bodies that
     move on joints of their own that aren't in ``joints`` (such as a gripper's fingers) are
     bounded over every position those joints allow, by interval arithmetic along the chain
-    (within their position limits; couplings between them are ignored, which only adds
+    (within their position limits, padded by ``LIMIT_MARGIN_RADIANS`` or ``LIMIT_MARGIN_METERS``
+    since Drake enforces limits softly; couplings between them are ignored, which only adds
     room). Joints that slide without limits, or move freely, are refused.
 
     With ``strict``, geometry of another shape, or a joint whose bodies have no collision
