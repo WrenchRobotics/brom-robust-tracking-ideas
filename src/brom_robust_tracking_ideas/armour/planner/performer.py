@@ -499,15 +499,36 @@ def body_frame_mappings(
     consecutive joints of ``geometry_joints`` there may be no other moving joint, since it would
     stay at its default here and its motion would not be covered.
 
-    :raises ValueError: If the bases are mounted differently, another moving joint sits between
-        two of the arm's joints, or a pose differs between configurations, so the two models
-        aren't the same arm.
+    :raises ValueError: If a base isn't welded to the world, a matched joint isn't the same
+        single-position revolute joint in both plants, the bases are mounted differently,
+        another moving joint sits between two of the arm's joints, or a pose differs between
+        configurations, so the two models aren't the same arm.
     """
     rng = np.random.default_rng(seed)
     context, geometry_context = (
         plant.CreateDefaultContext(),
         geometry_plant.CreateDefaultContext(),
     )
+    for target, chain in ((plant, joints), (geometry_plant, geometry_joints)):
+        base = chain[0].parent_body()
+        if target.world_body().index() not in {
+            b.index() for b in target.GetBodiesWeldedTo(base)
+        }:
+            raise ValueError(
+                f"the arm's base {base.name()!r} isn't welded to the world (it may ride on a rail "
+                "or another joint), so the planner's world-fixed sets wouldn't follow it"
+            )
+    for joint, geometry_joint in zip(joints, geometry_joints):
+        if (
+            geometry_joint.type_name() != "revolute"
+            or geometry_joint.num_positions() != 1
+            or geometry_joint.type_name() != joint.type_name()
+        ):
+            raise ValueError(
+                f"joint {geometry_joint.name()!r} is a {geometry_joint.type_name()} joint with "
+                f"{geometry_joint.num_positions()} positions in geometry_plant; the planner models "
+                f"a {joint.type_name()} joint with one"
+            )
     X_WB = plant.EvalBodyPoseInWorld(context, joints[0].parent_body())
     X_WGb = geometry_plant.EvalBodyPoseInWorld(
         geometry_context, geometry_joints[0].parent_body()

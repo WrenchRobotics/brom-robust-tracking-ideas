@@ -194,6 +194,28 @@ class ControllerFrameTest(unittest.TestCase):
                 geometry_scene_graph=scene_graph,
             )
 
+    def test_a_base_on_a_rail_is_refused(self):
+        geometry_plant, scene_graph, _, _ = geometry_arm(base_on_rail=True)
+        plant, arm, _ = test_dynamics.make_arm(gear_ratio=GEAR_RATIO)
+        with self.assertRaisesRegex(ValueError, "welded to the world"):
+            create_performer(
+                plant,
+                arm,
+                geometry_plant=geometry_plant,
+                geometry_scene_graph=scene_graph,
+            )
+
+    def test_a_joint_with_more_positions_is_refused(self):
+        geometry_plant, scene_graph, _, _ = geometry_arm(universal_first_joint=True)
+        plant, arm, _ = test_dynamics.make_arm(gear_ratio=GEAR_RATIO)
+        with self.assertRaisesRegex(ValueError, "universal joint with 2 positions"):
+            create_performer(
+                plant,
+                arm,
+                geometry_plant=geometry_plant,
+                geometry_scene_graph=scene_graph,
+            )
+
     def test_one_sided_joint_limits_are_sampled_within_them(self):
         limits = (4.0, np.inf)
         plant, arm, joints = test_dynamics.make_arm(

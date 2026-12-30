@@ -50,6 +50,8 @@ def make_arm(
     base_offset=None,
     elbow_slider=False,
     joint_limits=None,
+    base_on_rail=False,
+    universal_first_joint=False,
 ):
     """
     The test arm. With ``scene_graph``, registered with it, with collision boxes on its links
@@ -60,7 +62,9 @@ def make_arm(
     ``joint_frame_slide`` (m) slides both frames of every joint along its axis, which moves no
     body: the same arm with other joint frames. ``base_offset`` (m) moves where the base is
     welded to the world. ``elbow_slider`` puts a prismatic joint between the first link and the
-    second joint. ``joint_limits`` (lower, upper) applies to every arm joint.
+    second joint. ``joint_limits`` (lower, upper) applies to every arm joint. ``base_on_rail``
+    mounts the base on a prismatic joint instead of welding it; ``universal_first_joint`` makes
+    the first joint a universal joint (two positions) with the same name.
     """
     plant = MultibodyPlant(time_step)
     if scene_graph is not None:
@@ -78,14 +82,21 @@ def make_arm(
             RotationalInertia(0.010, 0.012, 0.004, 0.0005, -0.0003, 0.0004),
         )
         bodies.append(plant.AddRigidBody(f"link{i}", arm, inertia))
-    plant.WeldFrames(
-        plant.world_frame(),
-        bodies[0].body_frame(),
-        RigidTransform(
-            RollPitchYaw(0.1, 0.2, 0.3),
-            np.array([0.1, -0.2, 0.05]) + np.asarray(base_offset or [0.0, 0.0, 0.0]),
-        ),
+    base_pose = RigidTransform(
+        RollPitchYaw(0.1, 0.2, 0.3),
+        np.array([0.1, -0.2, 0.05]) + np.asarray(base_offset or [0.0, 0.0, 0.0]),
     )
+    if base_on_rail:
+        from pydrake.multibody.tree import PrismaticJoint
+
+        rail = plant.AddFrame(FixedOffsetFrame("rail", plant.world_frame(), base_pose))
+        plant.AddJoint(
+            PrismaticJoint(
+                "rail", rail, bodies[0].body_frame(), [1.0, 0.0, 0.0], -0.5, 0.5
+            )
+        )
+    else:
+        plant.WeldFrames(plant.world_frame(), bodies[0].body_frame(), base_pose)
     slider = None
     if elbow_slider:
         # A sliding body between link0 and the second joint, which hangs from it instead
@@ -128,13 +139,22 @@ def make_arm(
                 @ RigidTransform(np.asarray(axis) * (joint_frame_slide or 0.0)),
             )
         )
-        joint = plant.AddJoint(RevoluteJoint(f"joint{i}", F, M, axis, 0.1 * (i + 1)))
+        if universal_first_joint and i == 0:
+            from pydrake.multibody.tree import UniversalJoint
+
+            joint = plant.AddJoint(UniversalJoint(f"joint{i}", F, M, 0.1))
+        else:
+            joint = plant.AddJoint(
+                RevoluteJoint(f"joint{i}", F, M, axis, 0.1 * (i + 1))
+            )
         if joint_limits is not None:
             joint.set_position_limits([joint_limits[0]], [joint_limits[1]])
+        joints.append(joint)
+        if joint.num_velocities() != 1:
+            continue  # Drake can't actuate it; only a geometry plant uses such a joint
         actuator = plant.AddJointActuator(f"motor{i}", joint, 50.0 - 10 * i)
         actuator.set_default_rotor_inertia(1e-4)
         actuator.set_default_gear_ratio(10.0 + i if gear_ratio is None else gear_ratio)
-        joints.append(joint)
     # A gripper welded to the last link, so a moving link that is not a joint's child is covered
     gripper = plant.AddRigidBody(
         "gripper", arm, SpatialInertia.SolidBoxWithMass(0.4, 0.05, 0.08, 0.04)
