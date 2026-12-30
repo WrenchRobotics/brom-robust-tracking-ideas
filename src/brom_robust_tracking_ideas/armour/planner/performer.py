@@ -52,8 +52,12 @@ def estimate_smallest_inertia(
 
     An estimate of sigma_m, the smallest eigenvalue of the arm's mass matrix over its
     configurations and every model in the uncertainty set: the smallest eigenvalue found at
-    ``samples`` random configurations (within the joint limits), including the motors'
-    reflected inertia, scaled down by the mass uncertainty.
+    ``samples`` random configurations (within the joint limits).
+
+    Drake's mass matrix already includes the motors' reflected inertia, so it is not added
+    again. ``reflected_inertia`` (one value per joint) says how much of the diagonal it is:
+    that part is known exactly, as in the tracker's Lyapunov function, so only the links'
+    part is scaled down by the mass uncertainty.
 
     This is a sampled estimate, not a guarantee (the paper computes a true bound); pass
     ``sigma_m`` to the planner to use a known value instead.
@@ -65,14 +69,14 @@ def estimate_smallest_inertia(
     lower = np.where(np.isfinite(lower), lower, -np.pi)
     upper = np.where(np.isfinite(upper), upper, np.pi)
     starts = [j.velocity_start() for j in joints]
+    motors = np.diag(np.asarray(reflected_inertia, dtype=float))
     smallest = np.inf
     for _ in range(samples):
         plant.SetPositions(context, arm, rng.uniform(lower, upper))
-        M = plant.CalcMassMatrix(context)[np.ix_(starts, starts)] + np.diag(
-            reflected_inertia
-        )
+        links = plant.CalcMassMatrix(context)[np.ix_(starts, starts)] - motors
+        M = (1.0 - mass_uncertainty) * links + motors
         smallest = min(smallest, float(np.linalg.eigvalsh(M).min()))
-    return smallest * (1.0 - mass_uncertainty)
+    return smallest
 
 
 @dataclass
