@@ -36,8 +36,11 @@ JOINTS = [
 ]
 
 
-def make_arm(time_step=0.0, gear_ratio=None):
+def make_arm(time_step=0.0, gear_ratio=None, scene_graph=None):
+    """The test arm; with ``scene_graph``, registered with it, with a collision box on the gripper."""
     plant = MultibodyPlant(time_step)
+    if scene_graph is not None:
+        plant.RegisterAsSourceForSceneGraph(scene_graph)
     arm = plant.AddModelInstance("arm")
     bodies = [
         plant.AddRigidBody(
@@ -84,6 +87,17 @@ def make_arm(time_step=0.0, gear_ratio=None):
         gripper.body_frame(),
         RigidTransform(RollPitchYaw(0.0, 0.2, 0.0), [0.06, 0.0, 0.0]),
     )
+    if scene_graph is not None:
+        from pydrake.geometry import Box
+        from pydrake.multibody.plant import CoulombFriction
+
+        plant.RegisterCollisionGeometry(
+            gripper,
+            RigidTransform(),
+            Box(0.05, 0.08, 0.04),
+            "gripper",
+            CoulombFriction(),
+        )
     plant.Finalize()
     return plant, arm, joints
 

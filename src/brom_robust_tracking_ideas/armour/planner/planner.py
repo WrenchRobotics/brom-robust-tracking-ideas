@@ -172,6 +172,11 @@ class PlannerSettings:
     eta: how far each joint may move per plan (rad), one value or one per joint; the paper
         uses pi / 48.
     max_generators: dependent generators kept per set entry (see PolyZonotope.reduce).
+    occupancy_max_generators: the same for the forward kinematics behind the link occupancy
+        (the obstacle checks), or None for ``max_generators``. Generators that are not kept
+        become a box that choosing a plan cannot narrow, and on a 7-joint arm that box grows
+        toward the end of each plan; keeping 40 instead of 10 makes the hand's set about a
+        quarter smaller there, for about twice the time to build the occupancy.
     taylor_order: order of the cos/sin Taylor polynomials.
     collision_margin: the clearance (m) every link must keep from every obstacle.
     max_solve_seconds: Ipopt's time limit (wall clock), or None for none. Without one, a
@@ -182,6 +187,7 @@ class PlannerSettings:
     n_intervals: int = 50
     eta: object = np.pi / 48
     max_generators: int = 10
+    occupancy_max_generators: Optional[int] = 40
     taylor_order: int = 6
     collision_margin: float = 1e-3
     max_solve_seconds: Optional[float] = 10.0
@@ -314,11 +320,12 @@ class ArmourPlanner:
             self.chain, q, s.taylor_order, s.max_generators, keep
         )
         torques = torque_sets(self.model, poses, v, v_a, vdot_a, s.max_generators, keep)
-        occupancy = (
-            link_occupancy(self.chain, poses, ids, s.max_generators, keep)
-            if self.obstacles or self.compute_occupancy
-            else []
-        )
+        occupancy = []
+        if self.obstacles or self.compute_occupancy:
+            n_kept = s.occupancy_max_generators or s.max_generators
+            if n_kept != s.max_generators:
+                poses = forward_kinematics(self.chain, q, s.taylor_order, n_kept, keep)
+            occupancy = link_occupancy(self.chain, poses, ids, n_kept, keep)
         return PlanSets(family, desired["times"], q, v, torques, occupancy)
 
     # ----- constraints -----

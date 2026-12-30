@@ -292,6 +292,8 @@ def create_performer(
     arm_model: ModelInstanceIndex,
     obstacles: Sequence = (),
     link_boxes: Optional[Sequence] = None,
+    geometry_plant: Optional[MultibodyPlant] = None,
+    geometry_scene_graph=None,
     link_radius: float = 0.06,
     tip_length: float = 0.15,
     sigma_m: Optional[float] = None,
@@ -325,8 +327,14 @@ def create_performer(
         One ``LinkBox`` (or (center, half_extents)) per joint, around the body the joint moves
         (and anything welded to it), in that body's frame. By default,
         ``link_boxes_from_kinematics(joints, link_radius, tip_length)``, which only knows the
-        joints; for the real geometry, use ``link_boxes_from_scene_graph`` with a plant that has
-        it. The safety guarantee only covers what the boxes cover.
+        joints; for the real geometry, pass ``geometry_plant`` and ``geometry_scene_graph``.
+        The safety guarantee only covers what the boxes cover.
+    geometry_plant, geometry_scene_graph:
+        A plant registered with a scene graph that holds the same arm with its collision
+        geometry, such as a production's plant (``plant`` is usually a controller's copy, which
+        has none). The boxes are then ``link_boxes_from_scene_graph`` of that plant, with its
+        joints matched to the arm's by name. On CornellTech2's Gen3, the hand's box shrinks from
+        the default 0.30 m cube to 0.15 x 0.08 x 0.21 m. Ignored when ``link_boxes`` is given.
     link_radius, tip_length:
         For the default boxes (m).
     sigma_m:
@@ -362,6 +370,14 @@ def create_performer(
             float(np.max(controller.relative_uncertainty)),
         )
     position_error, velocity_error = controller.calc_tracking_error_bounds(sigma_m)
+    if link_boxes is None and geometry_plant is not None:
+        if geometry_scene_graph is None:
+            raise ValueError("geometry_plant needs geometry_scene_graph")
+        link_boxes = link_boxes_from_scene_graph(
+            geometry_plant,
+            geometry_scene_graph,
+            matching_joints(geometry_plant, controller.joints),
+        )
     if link_boxes is None:
         link_boxes = link_boxes_from_kinematics(
             controller.joints, link_radius, tip_length
@@ -424,6 +440,27 @@ def link_boxes_from_kinematics(
             low, high = start - tip_length, start + tip_length
         boxes.append(LinkBox((low + high) / 2, (high - low) / 2))
     return boxes
+
+
+def matching_joints(plant: MultibodyPlant, joints: Sequence) -> List:
+    """
+    The joints of ``plant`` with the same names as ``joints``, in the same order.
+
+    :raises ValueError: If a name is missing from ``plant``, or matches more than one joint.
+    """
+    matched = []
+    for joint in joints:
+        found = [
+            plant.get_joint(index)
+            for index in plant.GetJointIndices()
+            if plant.get_joint(index).name() == joint.name()
+        ]
+        if len(found) != 1:
+            raise ValueError(
+                f"geometry_plant has {len(found)} joints named {joint.name()!r}; it needs exactly one"
+            )
+        matched.append(found[0])
+    return matched
 
 
 def link_boxes_from_scene_graph(
