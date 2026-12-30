@@ -16,6 +16,7 @@ from brom_robust_tracking_ideas.armour.planner.performer import (
     link_boxes_from_kinematics,
     link_boxes_from_scene_graph,
     matching_joints,
+    sampling_range,
 )
 from brom_robust_tracking_ideas.armour.planner.planner import PlannerSettings
 
@@ -170,6 +171,51 @@ class ControllerFrameTest(unittest.TestCase):
                 geometry_plant=geometry_plant,
                 geometry_scene_graph=scene_graph,
             )
+
+    def test_a_different_mount_is_refused(self):
+        geometry_plant, scene_graph, _, _ = geometry_arm(base_offset=[1.0, 0.0, 0.0])
+        plant, arm, _ = test_dynamics.make_arm(gear_ratio=GEAR_RATIO)
+        with self.assertRaisesRegex(ValueError, "mounted"):
+            create_performer(
+                plant,
+                arm,
+                geometry_plant=geometry_plant,
+                geometry_scene_graph=scene_graph,
+            )
+
+    def test_a_moving_joint_between_arm_joints_is_refused(self):
+        geometry_plant, scene_graph, _, _ = geometry_arm(elbow_slider=True)
+        plant, arm, _ = test_dynamics.make_arm(gear_ratio=GEAR_RATIO)
+        with self.assertRaisesRegex(ValueError, "between 'joint0' and 'joint1'"):
+            create_performer(
+                plant,
+                arm,
+                geometry_plant=geometry_plant,
+                geometry_scene_graph=scene_graph,
+            )
+
+    def test_one_sided_joint_limits_are_sampled_within_them(self):
+        limits = (4.0, np.inf)
+        plant, arm, joints = test_dynamics.make_arm(
+            gear_ratio=GEAR_RATIO, joint_limits=limits
+        )
+        lower, upper = sampling_range(joints)
+        np.testing.assert_allclose(lower, 4.0)
+        np.testing.assert_allclose(upper, 4.0 + 2 * np.pi)
+        geometry_plant, scene_graph, _, _ = geometry_arm(joint_limits=limits)
+        system = create_performer(
+            plant,
+            arm,
+            sigma_m=0.5,
+            geometry_plant=geometry_plant,
+            geometry_scene_graph=scene_graph,
+        )
+        self.assertEqual(len(system.planner.chain.link_boxes), 3)
+        lower, upper = sampling_range(
+            test_dynamics.make_arm(joint_limits=(-np.inf, -1.0))[2]
+        )
+        np.testing.assert_allclose(lower, -1.0 - 2 * np.pi)
+        np.testing.assert_allclose(upper, -1.0)
 
 
 class StrictGeometryTest(unittest.TestCase):

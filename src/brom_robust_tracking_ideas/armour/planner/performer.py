@@ -494,18 +494,39 @@ def body_frame_mappings(
     joint), which both models must place alike, at several configurations within the joint
     limits.
 
-    :raises ValueError: If a pose differs between configurations, so the two models aren't the
-        same arm (or their bases differ).
+    The two arms' bases must also sit at the same place in their worlds: the planner places
+    its sets from ``plant``'s base, and the obstacles are given in the world. Between two
+    consecutive joints of ``geometry_joints`` there may be no other moving joint, since it would
+    stay at its default here and its motion would not be covered.
+
+    :raises ValueError: If the bases are mounted differently, another moving joint sits between
+        two of the arm's joints, or a pose differs between configurations, so the two models
+        aren't the same arm.
     """
     rng = np.random.default_rng(seed)
     context, geometry_context = (
         plant.CreateDefaultContext(),
         geometry_plant.CreateDefaultContext(),
     )
-    lower = np.array([j.position_lower_limits()[0] for j in joints])
-    upper = np.array([j.position_upper_limits()[0] for j in joints])
-    lower = np.where(np.isfinite(lower), lower, -np.pi)
-    upper = np.where(np.isfinite(upper), upper, np.pi)
+    X_WB = plant.EvalBodyPoseInWorld(context, joints[0].parent_body())
+    X_WGb = geometry_plant.EvalBodyPoseInWorld(
+        geometry_context, geometry_joints[0].parent_body()
+    )
+    if not X_WB.IsNearlyEqualTo(X_WGb, tolerance):
+        raise ValueError(
+            "the arm's base is mounted at another pose in geometry_plant than in the planner's "
+            "plant, so its sets would be placed where the arm isn't"
+        )
+    for before, after in zip(geometry_joints[:-1], geometry_joints[1:]):
+        welded = {
+            b.index() for b in geometry_plant.GetBodiesWeldedTo(before.child_body())
+        }
+        if after.parent_body().index() not in welded:
+            raise ValueError(
+                f"another moving joint sits between {before.name()!r} and {after.name()!r} "
+                "in geometry_plant, and its motion would not be covered"
+            )
+    lower, upper = sampling_range(joints)
     mappings = None
     for sample in range(samples):
         q = (lower + upper) / 2 if sample == 0 else rng.uniform(lower, upper)
@@ -539,6 +560,21 @@ def body_frame_mappings(
                     "different configurations, so the two plants aren't models of the same arm"
                 )
     return mappings
+
+
+def sampling_range(joints: Sequence):
+    """
+    Each joint's position limits, with an infinite end replaced by one a full turn from the
+    other end (or by -pi and pi when both are infinite), so the range stays within the limits.
+    """
+    lower = np.array([j.position_lower_limits()[0] for j in joints], dtype=float)
+    upper = np.array([j.position_upper_limits()[0] for j in joints], dtype=float)
+    low_ok, high_ok = np.isfinite(lower), np.isfinite(upper)
+    lower, upper = (
+        np.where(low_ok, lower, np.where(high_ok, upper - 2 * np.pi, -np.pi)),
+        np.where(high_ok, upper, np.where(low_ok, lower + 2 * np.pi, np.pi)),
+    )
+    return lower, upper
 
 
 def box_in_controller_frame(box: LinkBox, X_CG: RigidTransform) -> LinkBox:

@@ -47,6 +47,9 @@ def make_arm(
     finger_limits=None,
     child_frame_shift=None,
     joint_frame_slide=None,
+    base_offset=None,
+    elbow_slider=False,
+    joint_limits=None,
 ):
     """
     The test arm. With ``scene_graph``, registered with it, with collision boxes on its links
@@ -55,7 +58,9 @@ def make_arm(
     named like the arm's first. ``child_frame_shift`` (a RigidTransform) moves each joint's
     child-side frame within its body, giving the same arm with other body frames.
     ``joint_frame_slide`` (m) slides both frames of every joint along its axis, which moves no
-    body: the same arm with other joint frames.
+    body: the same arm with other joint frames. ``base_offset`` (m) moves where the base is
+    welded to the world. ``elbow_slider`` puts a prismatic joint between the first link and the
+    second joint. ``joint_limits`` (lower, upper) applies to every arm joint.
     """
     plant = MultibodyPlant(time_step)
     if scene_graph is not None:
@@ -76,8 +81,29 @@ def make_arm(
     plant.WeldFrames(
         plant.world_frame(),
         bodies[0].body_frame(),
-        RigidTransform(RollPitchYaw(0.1, 0.2, 0.3), [0.1, -0.2, 0.05]),
+        RigidTransform(
+            RollPitchYaw(0.1, 0.2, 0.3),
+            np.array([0.1, -0.2, 0.05]) + np.asarray(base_offset or [0.0, 0.0, 0.0]),
+        ),
     )
+    slider = None
+    if elbow_slider:
+        # A sliding body between link0 and the second joint, which hangs from it instead
+        from pydrake.multibody.tree import PrismaticJoint
+
+        slider = plant.AddRigidBody(
+            "slider", arm, SpatialInertia.SolidBoxWithMass(0.2, 0.03, 0.03, 0.03)
+        )
+        plant.AddJoint(
+            PrismaticJoint(
+                "slide",
+                bodies[1].body_frame(),
+                slider.body_frame(),
+                [0.0, 0.0, 1.0],
+                -0.05,
+                0.05,
+            )
+        )
     joints = []
     for i, (axis, rpy, offset) in enumerate(JOINTS):
         # In a body whose frame was shifted, a point fixed in it moves with the shift
@@ -87,7 +113,7 @@ def make_arm(
         F = plant.AddFrame(
             FixedOffsetFrame(
                 f"F{i}",
-                bodies[i].body_frame(),
+                (slider if (slider is not None and i == 1) else bodies[i]).body_frame(),
                 in_body
                 @ RigidTransform(rpy, offset)
                 @ RigidTransform(np.asarray(axis) * (joint_frame_slide or 0.0)),
@@ -103,6 +129,8 @@ def make_arm(
             )
         )
         joint = plant.AddJoint(RevoluteJoint(f"joint{i}", F, M, axis, 0.1 * (i + 1)))
+        if joint_limits is not None:
+            joint.set_position_limits([joint_limits[0]], [joint_limits[1]])
         actuator = plant.AddJointActuator(f"motor{i}", joint, 50.0 - 10 * i)
         actuator.set_default_rotor_inertia(1e-4)
         actuator.set_default_gear_ratio(10.0 + i if gear_ratio is None else gear_ratio)
