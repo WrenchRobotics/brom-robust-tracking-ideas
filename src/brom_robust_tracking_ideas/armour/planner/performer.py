@@ -23,6 +23,7 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 from pydrake.common.value import AbstractValue
 from pydrake.multibody.plant import MultibodyPlant
+from pydrake.math import RigidTransform
 from pydrake.multibody.tree import ModelInstanceIndex
 from pydrake.systems.framework import BasicVector, Context, LeafSystem, State
 from pydrake.trajectories import PiecewisePolynomial
@@ -351,8 +352,9 @@ def create_performer(
         has none), and the arm's model instance in it: by default, the instance with the same
         name as ``arm_model``. The boxes are then ``link_boxes_from_scene_graph`` of that
         plant, strictly: geometry it can't read, or a joint with none, is refused rather than
-        guessed. Each box is re-expressed in the frame of ``plant``'s body for the same joint
-        (``box_in_controller_frame``), so the two models' body frames may differ. A scene graph
+        guessed. Each box is re-expressed in the frame of ``plant``'s body for the same joint,
+        measured from the arm's base (``body_frame_mappings``), so the two models' body and
+        joint frames may differ; models that aren't the same arm are refused. A scene graph
         or arm without a geometry plant is refused. The arm's joints are matched by name within that instance. On CornellTech2's
         Gen3, the hand's box shrinks from the default 0.30 m cube to about 0.15 x 0.08 x 0.21 m
         (more with the gripper's fingers bounded over their motion). Ignored when ``link_boxes``
@@ -400,13 +402,14 @@ def create_performer(
             geometry_plant, controller.joints, geometry_arm
         )
         link_boxes = [
-            box_in_controller_frame(box, geometry_joint, joint)
-            for box, geometry_joint, joint in zip(
+            box_in_controller_frame(box, X_CG)
+            for box, X_CG in zip(
                 link_boxes_from_scene_graph(
                     geometry_plant, geometry_scene_graph, geometry_joints, strict=True
                 ),
-                geometry_joints,
-                controller.joints,
+                body_frame_mappings(
+                    plant, controller.joints, geometry_plant, geometry_joints
+                ),
             )
         ]
     if link_boxes is None:
@@ -473,19 +476,75 @@ def link_boxes_from_kinematics(
     return boxes
 
 
-def box_in_controller_frame(box: LinkBox, geometry_joint, joint) -> LinkBox:
+def body_frame_mappings(
+    plant: MultibodyPlant,
+    joints: Sequence,
+    geometry_plant: MultibodyPlant,
+    geometry_joints: Sequence,
+    samples: int = 6,
+    tolerance: float = 1e-6,
+    seed: int = 0,
+) -> List[RigidTransform]:
     """
-    A box given in the frame of the body ``geometry_joint`` moves, re-expressed in the frame of
-    the body ``joint`` moves: the two joints are the same joint in two models of the arm, whose
-    body frames may differ. Both bodies are fixed to their joint's child-side frame, so the box
-    goes through that frame; a rotated frame makes the box the box around the rotated one.
+    *Description*
+
+    For each joint, the pose of the body it moves in ``geometry_plant`` relative to the body
+    it moves in ``plant`` (X_CG): the two plants are two models of one arm, whose body and joint
+    frames may differ. Each pose is measured from the arm's base (the parent of the first
+    joint), which both models must place alike, at several configurations within the joint
+    limits.
+
+    :raises ValueError: If a pose differs between configurations, so the two models aren't the
+        same arm (or their bases differ).
     """
-    X_GM = geometry_joint.frame_on_child().GetFixedPoseInBodyFrame()
-    X_CM = joint.frame_on_child().GetFixedPoseInBodyFrame()
+    rng = np.random.default_rng(seed)
+    context, geometry_context = (
+        plant.CreateDefaultContext(),
+        geometry_plant.CreateDefaultContext(),
+    )
+    lower = np.array([j.position_lower_limits()[0] for j in joints])
+    upper = np.array([j.position_upper_limits()[0] for j in joints])
+    lower = np.where(np.isfinite(lower), lower, -np.pi)
+    upper = np.where(np.isfinite(upper), upper, np.pi)
+    mappings = None
+    for sample in range(samples):
+        q = (lower + upper) / 2 if sample == 0 else rng.uniform(lower, upper)
+        for target, ctx, chain in (
+            (plant, context, joints),
+            (geometry_plant, geometry_context, geometry_joints),
+        ):
+            positions = target.GetPositions(ctx)
+            for joint, angle in zip(chain, q):
+                positions[joint.position_start()] = angle
+            target.SetPositions(ctx, positions)
+        X_BW = plant.EvalBodyPoseInWorld(context, joints[0].parent_body()).inverse()
+        X_GbW = geometry_plant.EvalBodyPoseInWorld(
+            geometry_context, geometry_joints[0].parent_body()
+        ).inverse()
+        current = [
+            (X_BW @ plant.EvalBodyPoseInWorld(context, j.child_body())).inverse()
+            @ (
+                X_GbW
+                @ geometry_plant.EvalBodyPoseInWorld(geometry_context, g.child_body())
+            )
+            for j, g in zip(joints, geometry_joints)
+        ]
+        if mappings is None:
+            mappings = current
+            continue
+        for joint, first, now in zip(joints, mappings, current):
+            if not first.IsNearlyEqualTo(now, tolerance):
+                raise ValueError(
+                    f"the body moved by {joint.name()!r} sits differently in geometry_plant at "
+                    "different configurations, so the two plants aren't models of the same arm"
+                )
+    return mappings
+
+
+def box_in_controller_frame(box: LinkBox, X_CG: RigidTransform) -> LinkBox:
+    """A box in a body's frame G, re-expressed in frame C (the box around the moved box)."""
     low, high = _transform_box(
-        X_CM @ X_GM.inverse(),
-        box.center - box.half_extents,
-        box.center + box.half_extents,
+        X_CG, box.center - box.half_extents, box.center + box.half_extents
     )
     return LinkBox((low + high) / 2, (high - low) / 2)
 

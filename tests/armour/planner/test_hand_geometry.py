@@ -5,6 +5,7 @@ generator limit.
 
 import itertools
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from pydrake.geometry import Ellipsoid, SceneGraph
@@ -101,12 +102,9 @@ class GeometryPlantTest(unittest.TestCase):
 
 
 class ControllerFrameTest(unittest.TestCase):
-    def test_boxes_follow_the_controller_body_frames(self):
-        # The same arm with other body frames: each joint's child-side frame shifted and
-        # rotated within its body
-        shift = RigidTransform(RollPitchYaw(0.4, -0.3, 0.7), [0.05, -0.03, 0.08])
+    def check_covers(self, **controller_options):
         plant, arm, joints = test_dynamics.make_arm(
-            gear_ratio=GEAR_RATIO, child_frame_shift=shift
+            gear_ratio=GEAR_RATIO, **controller_options
         )
         geometry_plant, scene_graph, _, geometry_joints = geometry_arm()
         system = create_performer(
@@ -143,6 +141,35 @@ class ControllerFrameTest(unittest.TestCase):
                         self.assertTrue(
                             inside(corners, box), f"link {i} at {np.round(q, 2)}"
                         )
+
+    def test_boxes_follow_the_controller_body_frames(self):
+        # The same arm with other body frames: each joint's child-side frame shifted and
+        # rotated within its body
+        self.check_covers(
+            child_frame_shift=RigidTransform(
+                RollPitchYaw(0.4, -0.3, 0.7), [0.05, -0.03, 0.08]
+            )
+        )
+
+    def test_joint_frames_slid_along_their_axes_move_nothing(self):
+        # Both frames of every joint slid 0.2 m along its axis: no body moves
+        self.check_covers(joint_frame_slide=0.2)
+
+    def test_a_different_arm_is_refused(self):
+        geometry_plant, scene_graph, _, _ = geometry_arm()
+        longer = [
+            (axis, rpy, np.asarray(offset) * 1.2)
+            for axis, rpy, offset in test_dynamics.JOINTS
+        ]
+        with patch.object(test_dynamics, "JOINTS", longer):
+            plant, arm, _ = test_dynamics.make_arm(gear_ratio=GEAR_RATIO)
+        with self.assertRaisesRegex(ValueError, "same arm"):
+            create_performer(
+                plant,
+                arm,
+                geometry_plant=geometry_plant,
+                geometry_scene_graph=scene_graph,
+            )
 
 
 class StrictGeometryTest(unittest.TestCase):

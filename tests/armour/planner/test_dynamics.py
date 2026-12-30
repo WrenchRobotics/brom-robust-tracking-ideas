@@ -46,6 +46,7 @@ def make_arm(
     second_arm=False,
     finger_limits=None,
     child_frame_shift=None,
+    joint_frame_slide=None,
 ):
     """
     The test arm. With ``scene_graph``, registered with it, with collision boxes on its links
@@ -53,6 +54,8 @@ def make_arm(
     adds a finger on its own revolute joint; ``second_arm`` adds a model instance with a joint
     named like the arm's first. ``child_frame_shift`` (a RigidTransform) moves each joint's
     child-side frame within its body, giving the same arm with other body frames.
+    ``joint_frame_slide`` (m) slides both frames of every joint along its axis, which moves no
+    body: the same arm with other joint frames.
     """
     plant = MultibodyPlant(time_step)
     if scene_graph is not None:
@@ -83,7 +86,11 @@ def make_arm(
         )
         F = plant.AddFrame(
             FixedOffsetFrame(
-                f"F{i}", bodies[i].body_frame(), in_body @ RigidTransform(rpy, offset)
+                f"F{i}",
+                bodies[i].body_frame(),
+                in_body
+                @ RigidTransform(rpy, offset)
+                @ RigidTransform(np.asarray(axis) * (joint_frame_slide or 0.0)),
             )
         )
         M = plant.AddFrame(
@@ -91,7 +98,8 @@ def make_arm(
                 f"M{i}",
                 bodies[i + 1].body_frame(),
                 (child_frame_shift or RigidTransform())
-                @ RigidTransform(RollPitchYaw(0.05 * i, 0.0, -0.1), [0.0, 0.01, -0.02]),
+                @ RigidTransform(RollPitchYaw(0.05 * i, 0.0, -0.1), [0.0, 0.01, -0.02])
+                @ RigidTransform(np.asarray(axis) * (joint_frame_slide or 0.0)),
             )
         )
         joint = plant.AddJoint(RevoluteJoint(f"joint{i}", F, M, axis, 0.1 * (i + 1)))
