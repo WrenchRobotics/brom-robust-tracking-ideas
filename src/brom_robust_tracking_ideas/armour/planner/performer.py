@@ -292,8 +292,6 @@ def create_performer(
     arm_model: ModelInstanceIndex,
     obstacles: Sequence = (),
     link_boxes: Optional[Sequence] = None,
-    geometry_plant: Optional[MultibodyPlant] = None,
-    geometry_scene_graph=None,
     link_radius: float = 0.06,
     tip_length: float = 0.15,
     sigma_m: Optional[float] = None,
@@ -306,6 +304,9 @@ def create_performer(
     alpha: float = 1.0,
     mass_uncertainty=0.03,
     inertia_uncertainty=None,
+    geometry_plant: Optional[MultibodyPlant] = None,
+    geometry_scene_graph=None,
+    geometry_arm: Optional[ModelInstanceIndex] = None,
 ) -> ArmourPlannerSystem:
     """
     *Description*
@@ -329,12 +330,6 @@ def create_performer(
         ``link_boxes_from_kinematics(joints, link_radius, tip_length)``, which only knows the
         joints; for the real geometry, pass ``geometry_plant`` and ``geometry_scene_graph``.
         The safety guarantee only covers what the boxes cover.
-    geometry_plant, geometry_scene_graph:
-        A plant registered with a scene graph that holds the same arm with its collision
-        geometry, such as a production's plant (``plant`` is usually a controller's copy, which
-        has none). The boxes are then ``link_boxes_from_scene_graph`` of that plant, with its
-        joints matched to the arm's by name. On CornellTech2's Gen3, the hand's box shrinks from
-        the default 0.30 m cube to 0.15 x 0.08 x 0.21 m. Ignored when ``link_boxes`` is given.
     link_radius, tip_length:
         For the default boxes (m).
     sigma_m:
@@ -350,6 +345,16 @@ def create_performer(
         its "Show ARMOUR occupancy" button.
     K_r, V_M, alpha, mass_uncertainty, inertia_uncertainty:
         As for ``RobustTrackingArmController``; use the tracker's values.
+    geometry_plant, geometry_scene_graph, geometry_arm:
+        A plant registered with a scene graph that holds the same arm with its collision
+        geometry, such as a production's plant (``plant`` is usually a controller's copy, which
+        has none), and the arm's model instance in it: by default, the instance with the same
+        name as ``arm_model``. The boxes are then ``link_boxes_from_scene_graph`` of that
+        plant, strictly: geometry it can't read, or a joint with none, is refused rather than
+        guessed. The arm's joints are matched by name within that instance. On CornellTech2's
+        Gen3, the hand's box shrinks from the default 0.30 m cube to about 0.15 x 0.08 x 0.21 m
+        (more with the gripper's fingers bounded over their motion). Ignored when ``link_boxes``
+        is given.
     """
     controller = RobustTrackingArmController(
         plant,
@@ -373,10 +378,18 @@ def create_performer(
     if link_boxes is None and geometry_plant is not None:
         if geometry_scene_graph is None:
             raise ValueError("geometry_plant needs geometry_scene_graph")
+        if geometry_arm is None:
+            name = plant.GetModelInstanceName(arm_model)
+            if not geometry_plant.HasModelInstanceNamed(name):
+                raise ValueError(
+                    f"geometry_plant has no model instance named {name!r}; pass geometry_arm"
+                )
+            geometry_arm = geometry_plant.GetModelInstanceByName(name)
         link_boxes = link_boxes_from_scene_graph(
             geometry_plant,
             geometry_scene_graph,
-            matching_joints(geometry_plant, controller.joints),
+            matching_joints(geometry_plant, controller.joints, geometry_arm),
+            strict=True,
         )
     if link_boxes is None:
         link_boxes = link_boxes_from_kinematics(
@@ -442,51 +455,172 @@ def link_boxes_from_kinematics(
     return boxes
 
 
-def matching_joints(plant: MultibodyPlant, joints: Sequence) -> List:
+def matching_joints(
+    plant: MultibodyPlant,
+    joints: Sequence,
+    model_instance: Optional[ModelInstanceIndex] = None,
+) -> List:
     """
-    The joints of ``plant`` with the same names as ``joints``, in the same order.
+    The joints of ``plant`` with the same names as ``joints``, in the same order, looked up in
+    ``model_instance`` (joint names are only unique within one), or in the whole plant.
 
-    :raises ValueError: If a name is missing from ``plant``, or matches more than one joint.
+    :raises ValueError: If a name is missing, or matches more than one joint.
     """
+    indices = (
+        plant.GetJointIndices()
+        if model_instance is None
+        else plant.GetJointIndices(model_instance)
+    )
+    candidates = [plant.get_joint(index) for index in indices]
     matched = []
     for joint in joints:
-        found = [
-            plant.get_joint(index)
-            for index in plant.GetJointIndices()
-            if plant.get_joint(index).name() == joint.name()
-        ]
+        found = [c for c in candidates if c.name() == joint.name()]
         if len(found) != 1:
+            where = (
+                "geometry_plant"
+                if model_instance is None
+                else f"model instance {plant.GetModelInstanceName(model_instance)!r}"
+            )
             raise ValueError(
-                f"geometry_plant has {len(found)} joints named {joint.name()!r}; it needs exactly one"
+                f"{where} has {len(found)} joints named {joint.name()!r}; it needs exactly one"
             )
         matched.append(found[0])
     return matched
 
 
+def _shape_extents(shape):
+    """A shape's box in its own frame, as (center, half extents), or None if it can't be read."""
+    from pydrake.geometry import Box, Capsule, Convex, Cylinder, Mesh, Sphere
+
+    if isinstance(shape, Box):
+        return np.zeros(3), np.array([shape.width(), shape.depth(), shape.height()]) / 2
+    if isinstance(shape, Sphere):
+        return np.zeros(3), np.full(3, shape.radius())
+    if isinstance(shape, (Cylinder, Capsule)):
+        extra = shape.radius() if isinstance(shape, Capsule) else 0.0
+        return np.zeros(3), np.array(
+            [shape.radius(), shape.radius(), shape.length() / 2 + extra]
+        )
+    if isinstance(shape, (Mesh, Convex)):
+        hull = shape.GetConvexHull()
+        vertices = np.array([hull.vertex(k) for k in range(hull.num_vertices())])
+        low, high = vertices.min(axis=0), vertices.max(axis=0)
+        return (low + high) / 2, (high - low) / 2
+    return None
+
+
+def _sin_cos_ranges(low: float, high: float):
+    """The ranges of sin and of 1 - cos over the angles [low, high]."""
+    if not (np.isfinite(low) and np.isfinite(high)) or high - low >= 2 * np.pi:
+        return (-1.0, 1.0), (0.0, 2.0)
+    angles = [low, high] + [
+        k * np.pi / 2
+        for k in range(
+            int(np.ceil(low / (np.pi / 2))), int(np.floor(high / (np.pi / 2))) + 1
+        )
+    ]
+    sines, cosines = np.sin(angles), np.cos(angles)
+    return (sines.min(), sines.max()), (1.0 - cosines.max(), 1.0 - cosines.min())
+
+
+def _transform_box(X, low, high):
+    """The box around a rigid transform of the box [low, high]."""
+    center, radius = (low + high) / 2, (high - low) / 2
+    center = X.multiply(center)
+    radius = np.abs(X.rotation().matrix()) @ radius
+    return center - radius, center + radius
+
+
+def _scaled_box(matrix, interval, low, high):
+    """The box around (s * matrix) @ p for s in ``interval`` and p in [low, high]."""
+    lows, highs = [], []
+    for s in interval:
+        M = s * matrix
+        center, radius = (low + high) / 2, (high - low) / 2
+        lows.append(M @ center - np.abs(M) @ radius)
+        highs.append(M @ center + np.abs(M) @ radius)
+    return np.minimum(*lows), np.maximum(*highs)
+
+
+def _through_joint(joint, low, high):
+    """
+    The box, in a joint's parent-side frame, around the points [low, high] of its child-side
+    frame, over every position the joint allows.
+    """
+    kind = joint.type_name()
+    if kind == "weld":
+        return low, high
+    if kind == "revolute":
+        axis = np.asarray(joint.revolute_axis(), dtype=float)
+        K = np.array(
+            [
+                [0.0, -axis[2], axis[1]],
+                [axis[2], 0.0, -axis[0]],
+                [-axis[1], axis[0], 0.0],
+            ]
+        )
+        sine, one_minus_cosine = _sin_cos_ranges(
+            joint.position_lower_limits()[0], joint.position_upper_limits()[0]
+        )
+        # R = I + sin(q) K + (1 - cos(q)) K^2, with each term bounded on its own
+        terms = [
+            _scaled_box(K, sine, low, high),
+            _scaled_box(K @ K, one_minus_cosine, low, high),
+        ]
+        return low + sum(t[0] for t in terms), high + sum(t[1] for t in terms)
+    if kind == "prismatic":
+        axis = np.asarray(joint.translation_axis(), dtype=float)
+        limits = (joint.position_lower_limits()[0], joint.position_upper_limits()[0])
+        if not np.all(np.isfinite(limits)):
+            raise ValueError(
+                f"joint {joint.name()!r} slides without limits, so what it carries can't be bounded"
+            )
+        moved = np.outer(limits, axis)
+        return low + moved.min(axis=0), high + moved.max(axis=0)
+    if kind in ("ball_rpy", "universal"):
+        # Any rotation about the joint's origin
+        reach = np.linalg.norm(np.maximum(np.abs(low), np.abs(high)))
+        return np.full(3, -reach), np.full(3, reach)
+    raise ValueError(
+        f"joint {joint.name()!r} ({kind}) carries collision geometry that can't be bounded"
+    )
+
+
 def link_boxes_from_scene_graph(
-    plant: MultibodyPlant, scene_graph, joints: Sequence
+    plant: MultibodyPlant, scene_graph, joints: Sequence, strict: bool = False
 ) -> List[LinkBox]:
     """
     *Description*
 
     One box per joint, in the frame of the body it moves, around the collision geometry of every
-    body that moves with it (that body and anything welded to it, such as a gripper): the box
-    around each geometry's own bounding box. Boxes, spheres, cylinders, capsules, meshes and
-    convex meshes are read; other shapes are skipped. A joint whose bodies have no collision
-    geometry gets a 5 cm cube.
+    body that moves with it: the box around each geometry's own bounding box. Boxes, spheres,
+    cylinders, capsules, meshes and convex meshes are read.
+
+    Bodies welded to that body (such as a gripper's base) are taken where they are. Bodies that
+    move on joints of their own that aren't in ``joints`` (such as a gripper's fingers) are
+    bounded over every position those joints allow, by interval arithmetic along the chain
+    (within their position limits; couplings between them are ignored, which only adds
+    room). Joints that slide without limits, or move freely, are refused.
+
+    With ``strict``, geometry of another shape, or a joint whose bodies have no collision
+    geometry, is refused (a ValueError). Otherwise other shapes are skipped and such a joint
+    gets a 5 cm cube; the guarantee then only covers what the boxes cover.
 
     ``plant`` must be registered with ``scene_graph`` (for example, a production's plant).
     """
-    from pydrake.geometry import Box, Capsule, Convex, Cylinder, Mesh, Sphere
-
     inspector = scene_graph.model_inspector()
     context = plant.CreateDefaultContext()
     moved = [set(plant.GetBodiesKinematicallyAffectedBy([j.index()])) for j in joints]
+    inboard = {}
+    for index in plant.GetJointIndices():
+        joint = plant.get_joint(index)
+        inboard[joint.child_body().index()] = joint
     boxes = []
     for i, joint in enumerate(joints):
         child = joint.child_body()
-        X_WC = plant.EvalBodyPoseInWorld(context, child)
-        # Bodies whose last moving joint is this one
+        X_CW = plant.EvalBodyPoseInWorld(context, child).inverse()
+        welded = {b.index() for b in plant.GetBodiesWeldedTo(child)}
+        # Bodies whose last moving joint in ``joints`` is this one
         riders = [
             plant.get_body(b)
             for b in moved[i]
@@ -494,37 +628,62 @@ def link_boxes_from_scene_graph(
         ]
         corners = []
         for body in riders:
-            X_CB = X_WC.inverse() @ plant.EvalBodyPoseInWorld(context, body)
+            geometries = []
             for gid in plant.GetCollisionGeometriesForBody(body):
-                shape = inspector.GetShape(gid)
-                X_CG = X_CB @ inspector.GetPoseInFrame(gid)
-                center = np.zeros(3)
-                if isinstance(shape, Box):
-                    half = np.array([shape.width(), shape.depth(), shape.height()]) / 2
-                elif isinstance(shape, Sphere):
-                    half = np.full(3, shape.radius())
-                elif isinstance(shape, (Cylinder, Capsule)):
-                    extra = shape.radius() if isinstance(shape, Capsule) else 0.0
-                    half = np.array(
-                        [shape.radius(), shape.radius(), shape.length() / 2 + extra]
-                    )
-                elif isinstance(shape, (Mesh, Convex)):
-                    hull = shape.GetConvexHull()
-                    vertices = np.array(
-                        [hull.vertex(k) for k in range(hull.num_vertices())]
-                    )
-                    low, high = vertices.min(axis=0), vertices.max(axis=0)
-                    center, half = (low + high) / 2, (high - low) / 2
-                else:
+                extents = _shape_extents(inspector.GetShape(gid))
+                if extents is None:
+                    if strict:
+                        raise ValueError(
+                            f"{body.name()!r} has collision geometry of a shape that can't be read "
+                            f"({type(inspector.GetShape(gid)).__name__}); pass link_boxes instead"
+                        )
                     continue
-                for signs in np.ndindex(2, 2, 2):
-                    corners.append(
-                        X_CG.multiply(center + half * (2 * np.array(signs) - 1))
-                    )
+                geometries.append((inspector.GetPoseInFrame(gid), extents))
+            if not geometries:
+                continue
+            if body.index() in welded:
+                X_CB = X_CW @ plant.EvalBodyPoseInWorld(context, body)
+                for X_BG, (center, half) in geometries:
+                    for signs in np.ndindex(2, 2, 2):
+                        corners.append(
+                            (X_CB @ X_BG).multiply(
+                                center + half * (2 * np.array(signs) - 1)
+                            )
+                        )
+                continue
+            # Moves on joints of its own: bound it over every position they allow
+            points = np.array(
+                [
+                    X_BG.multiply(center + half * signs)
+                    for X_BG, (center, half) in geometries
+                    for signs in 2 * np.array(list(np.ndindex(2, 2, 2))) - 1
+                ]
+            )
+            low, high = points.min(axis=0), points.max(axis=0)
+            current = body
+            while True:
+                link = inboard[current.index()]
+                X_MB = link.frame_on_child().GetFixedPoseInBodyFrame().inverse()
+                low, high = _through_joint(link, *_transform_box(X_MB, low, high))
+                parent = link.parent_body()
+                X_PF = link.frame_on_parent().GetFixedPoseInBodyFrame()
+                low, high = _transform_box(X_PF, low, high)
+                if parent.index() in welded:
+                    X_CP = X_CW @ plant.EvalBodyPoseInWorld(context, parent)
+                    low, high = _transform_box(X_CP, low, high)
+                    break
+                current = parent
+            for signs in np.ndindex(2, 2, 2):
+                corners.append(np.where(np.array(signs) == 1, high, low))
         if corners:
             corners = np.array(corners)
             low, high = corners.min(axis=0), corners.max(axis=0)
             boxes.append(LinkBox((low + high) / 2, (high - low) / 2))
+        elif strict:
+            raise ValueError(
+                f"nothing that joint {joint.name()!r} moves has collision geometry; "
+                "pass link_boxes instead"
+            )
         else:
             boxes.append(LinkBox(np.zeros(3), np.full(3, 0.025)))
     return boxes

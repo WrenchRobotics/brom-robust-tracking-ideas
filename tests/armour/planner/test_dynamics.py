@@ -36,8 +36,22 @@ JOINTS = [
 ]
 
 
-def make_arm(time_step=0.0, gear_ratio=None, scene_graph=None):
-    """The test arm; with ``scene_graph``, registered with it, with a collision box on the gripper."""
+def make_arm(
+    time_step=0.0,
+    gear_ratio=None,
+    scene_graph=None,
+    link_geometry=True,
+    gripper_shape=None,
+    finger=False,
+    second_arm=False,
+    finger_limits=None,
+):
+    """
+    The test arm. With ``scene_graph``, registered with it, with collision boxes on its links
+    (unless ``link_geometry`` is False) and on the gripper (or ``gripper_shape``); ``finger``
+    adds a finger on its own revolute joint; ``second_arm`` adds a model instance with a joint
+    named like the arm's first.
+    """
     plant = MultibodyPlant(time_step)
     if scene_graph is not None:
         plant.RegisterAsSourceForSceneGraph(scene_graph)
@@ -91,13 +105,75 @@ def make_arm(time_step=0.0, gear_ratio=None, scene_graph=None):
         from pydrake.geometry import Box
         from pydrake.multibody.plant import CoulombFriction
 
+        friction = CoulombFriction()
         plant.RegisterCollisionGeometry(
             gripper,
             RigidTransform(),
-            Box(0.05, 0.08, 0.04),
+            gripper_shape or Box(0.05, 0.08, 0.04),
             "gripper",
-            CoulombFriction(),
+            friction,
         )
+        if link_geometry:
+            for i, body in enumerate(bodies[1:]):
+                plant.RegisterCollisionGeometry(
+                    body,
+                    RigidTransform([0.0, 0.0, 0.12]),
+                    Box(0.06, 0.06, 0.24),
+                    f"link{i}",
+                    friction,
+                )
+        if finger:
+            finger_body = plant.AddRigidBody(
+                "finger", arm, SpatialInertia.SolidBoxWithMass(0.05, 0.01, 0.01, 0.06)
+            )
+            plant.AddJoint(
+                RevoluteJoint(
+                    "finger_joint",
+                    plant.AddFrame(
+                        FixedOffsetFrame(
+                            "finger_mount",
+                            gripper.body_frame(),
+                            RigidTransform([0.03, 0.0, 0.0]),
+                        )
+                    ),
+                    finger_body.body_frame(),
+                    [0.0, 1.0, 0.0],
+                    *(finger_limits or (-np.inf, np.inf)),
+                )
+            )
+            plant.RegisterCollisionGeometry(
+                finger_body,
+                RigidTransform([0.0, 0.0, 0.04]),
+                Box(0.01, 0.01, 0.06),
+                "finger",
+                friction,
+            )
+            # A pad welded onto the moving finger, as on a Robotiq gripper
+            pad = plant.AddRigidBody(
+                "pad", arm, SpatialInertia.SolidBoxWithMass(0.01, 0.01, 0.01, 0.01)
+            )
+            plant.WeldFrames(
+                finger_body.body_frame(),
+                pad.body_frame(),
+                RigidTransform([0.0, 0.0, 0.07]),
+            )
+            plant.RegisterCollisionGeometry(
+                pad, RigidTransform(), Box(0.02, 0.02, 0.02), "pad", friction
+            )
+        if second_arm:
+            other = plant.AddModelInstance("other_arm")
+            a = plant.AddRigidBody(
+                "other_base", other, SpatialInertia.SolidBoxWithMass(1.0, 0.1, 0.1, 0.1)
+            )
+            b = plant.AddRigidBody(
+                "other_link", other, SpatialInertia.SolidBoxWithMass(1.0, 0.1, 0.1, 0.1)
+            )
+            plant.WeldFrames(
+                plant.world_frame(), a.body_frame(), RigidTransform([1.0, 0.0, 0.0])
+            )
+            plant.AddJoint(
+                RevoluteJoint("joint0", a.body_frame(), b.body_frame(), [0.0, 0.0, 1.0])
+            )
     plant.Finalize()
     return plant, arm, joints
 

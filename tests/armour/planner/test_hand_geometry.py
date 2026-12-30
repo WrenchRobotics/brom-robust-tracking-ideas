@@ -7,11 +7,12 @@ import itertools
 import unittest
 
 import numpy as np
-from pydrake.geometry import SceneGraph
+from pydrake.geometry import Ellipsoid, SceneGraph
 
 from brom_robust_tracking_ideas.armour.planner.performer import (
     create_performer,
     link_boxes_from_kinematics,
+    link_boxes_from_scene_graph,
     matching_joints,
 )
 from brom_robust_tracking_ideas.armour.planner.planner import PlannerSettings
@@ -19,7 +20,19 @@ from brom_robust_tracking_ideas.armour.planner.planner import PlannerSettings
 from . import test_dynamics
 
 GEAR_RATIO = 100.0
-CORNERS = np.array(list(itertools.product((-1, 1), (-1, 1), (-1, 1))), dtype=float)
+SIGNS = np.array(list(itertools.product((-1, 1), (-1, 1), (-1, 1))), dtype=float)
+
+
+def geometry_arm(**options):
+    scene_graph = SceneGraph()
+    plant, arm, joints = test_dynamics.make_arm(
+        gear_ratio=GEAR_RATIO, scene_graph=scene_graph, **options
+    )
+    return plant, scene_graph, arm, joints
+
+
+def inside(points, box, tol=1e-9):
+    return np.all(np.abs(np.asarray(points) - box.center) <= box.half_extents + tol)
 
 
 class GeometryPlantTest(unittest.TestCase):
@@ -28,10 +41,7 @@ class GeometryPlantTest(unittest.TestCase):
         self.plant, self.arm, self.joints = test_dynamics.make_arm(
             gear_ratio=GEAR_RATIO
         )
-        self.scene_graph = SceneGraph()
-        self.geometry_plant, _, self.geometry_joints = test_dynamics.make_arm(
-            gear_ratio=GEAR_RATIO, scene_graph=self.scene_graph
-        )
+        self.geometry_plant, self.scene_graph, _, self.geometry_joints = geometry_arm()
 
     def test_joints_are_matched_by_name(self):
         matched = matching_joints(self.geometry_plant, self.joints)
@@ -57,11 +67,9 @@ class GeometryPlantTest(unittest.TestCase):
             self.geometry_plant.EvalBodyPoseInWorld(context, gripper)
         )
         corners = (
-            X.rotation().matrix() @ (CORNERS * [0.025, 0.04, 0.02]).T
+            X.rotation().matrix() @ (SIGNS * [0.025, 0.04, 0.02]).T
         ).T + X.translation()
-        self.assertTrue(
-            np.all(np.abs(corners - hand.center) <= hand.half_extents + 1e-9)
-        )
+        self.assertTrue(inside(corners, hand))
 
     def test_needs_the_scene_graph_too(self):
         with self.assertRaises(ValueError):
@@ -74,6 +82,111 @@ class GeometryPlantTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             matching_joints(self.geometry_plant, [Renamed()])
+
+    def test_existing_positional_arguments_keep_their_meaning(self):
+        # obstacles, link_boxes, link_radius, tip_length, as before the geometry arguments
+        system = create_performer(self.plant, self.arm, [], None, 0.05, 0.1)
+        expected = link_boxes_from_kinematics(self.joints, 0.05, 0.1)
+        for box, want in zip(system.planner.chain.link_boxes, expected):
+            np.testing.assert_allclose(box.half_extents, want.half_extents)
+
+
+class StrictGeometryTest(unittest.TestCase):
+    def setUp(self):
+        self.plant, self.arm, self.joints = test_dynamics.make_arm(
+            gear_ratio=GEAR_RATIO
+        )
+
+    def build(self, **options):
+        geometry_plant, scene_graph, _, _ = geometry_arm(**options)
+        return create_performer(
+            self.plant,
+            self.arm,
+            geometry_plant=geometry_plant,
+            geometry_scene_graph=scene_graph,
+        )
+
+    def test_a_shape_that_cannot_be_read_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "Ellipsoid"):
+            self.build(gripper_shape=Ellipsoid(0.03, 0.04, 0.02))
+
+    def test_a_joint_without_geometry_is_refused(self):
+        with self.assertRaisesRegex(
+            ValueError, "no collision geometry|has collision geometry"
+        ):
+            self.build(link_geometry=False)
+
+    def test_direct_calls_stay_lenient_by_default(self):
+        plant, scene_graph, _, joints = geometry_arm(link_geometry=False)
+        boxes = link_boxes_from_scene_graph(plant, scene_graph, joints)
+        np.testing.assert_allclose(boxes[0].half_extents, 0.025)
+
+    def test_the_arm_is_found_by_its_model_instance(self):
+        # The other instance also has a joint named "joint0"
+        geometry_plant, scene_graph, arm, joints = geometry_arm(second_arm=True)
+        with self.assertRaises(ValueError):
+            matching_joints(geometry_plant, self.joints)
+        self.assertEqual(
+            [j.index() for j in matching_joints(geometry_plant, self.joints, arm)],
+            [j.index() for j in joints],
+        )
+        system = create_performer(
+            self.plant,
+            self.arm,
+            geometry_plant=geometry_plant,
+            geometry_scene_graph=scene_graph,
+        )
+        self.assertEqual(len(system.planner.chain.link_boxes), 3)
+
+
+class MovingAttachmentTest(unittest.TestCase):
+    def test_a_finger_is_bounded_over_all_its_motion(self):
+        plant, scene_graph, arm, joints = geometry_arm(finger=True)
+        hand = link_boxes_from_scene_graph(plant, scene_graph, joints, strict=True)[-1]
+        finger_joint = plant.GetJointByName("finger_joint")
+        finger = plant.GetBodyByName("finger")
+        last = joints[-1].child_body()
+        context = plant.CreateDefaultContext()
+        for angle in np.linspace(-np.pi, np.pi, 25):
+            finger_joint.set_angle(context, angle)
+            X = plant.EvalBodyPoseInWorld(context, last).inverse() @ (
+                plant.EvalBodyPoseInWorld(context, finger)
+            )
+            corners = (
+                X.rotation().matrix()
+                @ ([0.0, 0.0, 0.04] + SIGNS * [0.005, 0.005, 0.03]).T
+            ).T + X.translation()
+            pad = (
+                X.rotation().matrix() @ ([0.0, 0.0, 0.07] + SIGNS * 0.01).T
+            ).T + X.translation()
+            self.assertTrue(inside(pad, hand), f"pad at {angle:.2f} rad")
+            self.assertTrue(inside(corners, hand), f"finger at {angle:.2f} rad")
+
+    def test_joint_limits_keep_the_bound_small(self):
+        free, scene_graph, _, joints = geometry_arm(finger=True)
+        loose = link_boxes_from_scene_graph(free, scene_graph, joints, strict=True)[-1]
+        limited, scene_graph, _, joints = geometry_arm(
+            finger=True, finger_limits=(0.0, 0.5)
+        )
+        tight = link_boxes_from_scene_graph(limited, scene_graph, joints, strict=True)[
+            -1
+        ]
+        self.assertTrue(np.all(tight.half_extents <= loose.half_extents + 1e-12))
+        self.assertLess(np.prod(tight.half_extents), np.prod(loose.half_extents))
+        finger_joint = limited.GetJointByName("finger_joint")
+        finger = limited.GetBodyByName("finger")
+        last = joints[-1].child_body()
+        context = limited.CreateDefaultContext()
+        for angle in np.linspace(0.0, 0.5, 11):
+            finger_joint.set_angle(context, angle)
+            X = limited.EvalBodyPoseInWorld(context, last).inverse() @ (
+                limited.EvalBodyPoseInWorld(context, finger)
+            )
+            corners = (
+                X.rotation().matrix()
+                @ ([0.0, 0.0, 0.04] + SIGNS * [0.005, 0.005, 0.03]).T
+            ).T + X.translation()
+            self.assertTrue(inside(corners, tight), f"finger at {angle:.2f} rad")
 
 
 class OccupancyGeneratorsTest(unittest.TestCase):
@@ -130,6 +243,17 @@ class OccupancyGeneratorsTest(unittest.TestCase):
             self.assertTrue(
                 np.all(point >= lo[-1] - 1e-9) and np.all(point <= hi[-1] + 1e-9)
             )
+
+    def test_zero_means_no_dependent_generators(self):
+        _, _, _, sets = self.sets(0)
+        self.assertEqual(sets.occupancy[-1].G.shape[-1], 0)
+
+    def test_existing_positional_settings_keep_their_meaning(self):
+        settings = PlannerSettings(1.0, 50, 0.1, 10, 6, 1e-3, 10.0)
+        self.assertEqual(settings.taylor_order, 6)
+        self.assertEqual(settings.collision_margin, 1e-3)
+        self.assertEqual(settings.max_solve_seconds, 10.0)
+        self.assertEqual(settings.occupancy_max_generators, 40)
 
 
 if __name__ == "__main__":
