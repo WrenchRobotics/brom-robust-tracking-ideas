@@ -45,12 +45,14 @@ def make_arm(
     finger=False,
     second_arm=False,
     finger_limits=None,
+    child_frame_shift=None,
 ):
     """
     The test arm. With ``scene_graph``, registered with it, with collision boxes on its links
     (unless ``link_geometry`` is False) and on the gripper (or ``gripper_shape``); ``finger``
     adds a finger on its own revolute joint; ``second_arm`` adds a model instance with a joint
-    named like the arm's first.
+    named like the arm's first. ``child_frame_shift`` (a RigidTransform) moves each joint's
+    child-side frame within its body, giving the same arm with other body frames.
     """
     plant = MultibodyPlant(time_step)
     if scene_graph is not None:
@@ -75,16 +77,21 @@ def make_arm(
     )
     joints = []
     for i, (axis, rpy, offset) in enumerate(JOINTS):
+        # In a body whose frame was shifted, a point fixed in it moves with the shift
+        in_body = (
+            child_frame_shift if (child_frame_shift and i > 0) else RigidTransform()
+        )
         F = plant.AddFrame(
             FixedOffsetFrame(
-                f"F{i}", bodies[i].body_frame(), RigidTransform(rpy, offset)
+                f"F{i}", bodies[i].body_frame(), in_body @ RigidTransform(rpy, offset)
             )
         )
         M = plant.AddFrame(
             FixedOffsetFrame(
                 f"M{i}",
                 bodies[i + 1].body_frame(),
-                RigidTransform(RollPitchYaw(0.05 * i, 0.0, -0.1), [0.0, 0.01, -0.02]),
+                (child_frame_shift or RigidTransform())
+                @ RigidTransform(RollPitchYaw(0.05 * i, 0.0, -0.1), [0.0, 0.01, -0.02]),
             )
         )
         joint = plant.AddJoint(RevoluteJoint(f"joint{i}", F, M, axis, 0.1 * (i + 1)))
@@ -99,7 +106,8 @@ def make_arm(
     plant.WeldFrames(
         bodies[-1].body_frame(),
         gripper.body_frame(),
-        RigidTransform(RollPitchYaw(0.0, 0.2, 0.0), [0.06, 0.0, 0.0]),
+        (child_frame_shift or RigidTransform())
+        @ RigidTransform(RollPitchYaw(0.0, 0.2, 0.0), [0.06, 0.0, 0.0]),
     )
     if scene_graph is not None:
         from pydrake.geometry import Box

@@ -8,6 +8,7 @@ import unittest
 
 import numpy as np
 from pydrake.geometry import Ellipsoid, SceneGraph
+from pydrake.math import RigidTransform, RollPitchYaw
 
 from brom_robust_tracking_ideas.armour.planner.performer import (
     create_performer,
@@ -75,6 +76,14 @@ class GeometryPlantTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_performer(self.plant, self.arm, geometry_plant=self.geometry_plant)
 
+    def test_a_scene_graph_needs_the_geometry_plant(self):
+        with self.assertRaisesRegex(ValueError, "need geometry_plant"):
+            create_performer(
+                self.plant, self.arm, geometry_scene_graph=self.scene_graph
+            )
+        with self.assertRaisesRegex(ValueError, "need geometry_plant"):
+            create_performer(self.plant, self.arm, geometry_arm=self.arm)
+
     def test_a_missing_joint_is_refused(self):
         class Renamed:
             def name(self):
@@ -89,6 +98,51 @@ class GeometryPlantTest(unittest.TestCase):
         expected = link_boxes_from_kinematics(self.joints, 0.05, 0.1)
         for box, want in zip(system.planner.chain.link_boxes, expected):
             np.testing.assert_allclose(box.half_extents, want.half_extents)
+
+
+class ControllerFrameTest(unittest.TestCase):
+    def test_boxes_follow_the_controller_body_frames(self):
+        # The same arm with other body frames: each joint's child-side frame shifted and
+        # rotated within its body
+        shift = RigidTransform(RollPitchYaw(0.4, -0.3, 0.7), [0.05, -0.03, 0.08])
+        plant, arm, joints = test_dynamics.make_arm(
+            gear_ratio=GEAR_RATIO, child_frame_shift=shift
+        )
+        geometry_plant, scene_graph, _, geometry_joints = geometry_arm()
+        system = create_performer(
+            plant, arm, geometry_plant=geometry_plant, geometry_scene_graph=scene_graph
+        )
+        boxes = system.planner.chain.link_boxes
+        inspector = scene_graph.model_inspector()
+        context, geometry_context = (
+            plant.CreateDefaultContext(),
+            geometry_plant.CreateDefaultContext(),
+        )
+        rng = np.random.default_rng(2)
+        for _ in range(20):
+            q = rng.uniform(-np.pi, np.pi, 3)
+            for joint, geometry_joint, angle in zip(joints, geometry_joints, q):
+                joint.set_angle(context, angle)
+                geometry_joint.set_angle(geometry_context, angle)
+            for i, (joint, box) in enumerate(zip(joints, boxes)):
+                X_CW = plant.EvalBodyPoseInWorld(context, joint.child_body()).inverse()
+                bodies = [geometry_joints[i].child_body()]
+                if i == 2:
+                    bodies.append(geometry_plant.GetBodyByName("gripper"))
+                for body in bodies:
+                    X_WB = geometry_plant.EvalBodyPoseInWorld(geometry_context, body)
+                    for gid in geometry_plant.GetCollisionGeometriesForBody(body):
+                        shape = inspector.GetShape(gid)
+                        half = (
+                            np.array([shape.width(), shape.depth(), shape.height()]) / 2
+                        )
+                        X = X_CW @ X_WB @ inspector.GetPoseInFrame(gid)
+                        corners = (
+                            X.rotation().matrix() @ (SIGNS * half).T
+                        ).T + X.translation()
+                        self.assertTrue(
+                            inside(corners, box), f"link {i} at {np.round(q, 2)}"
+                        )
 
 
 class StrictGeometryTest(unittest.TestCase):
@@ -186,7 +240,11 @@ class MovingAttachmentTest(unittest.TestCase):
                 X.rotation().matrix()
                 @ ([0.0, 0.0, 0.04] + SIGNS * [0.005, 0.005, 0.03]).T
             ).T + X.translation()
+            pad = (
+                X.rotation().matrix() @ ([0.0, 0.0, 0.07] + SIGNS * 0.01).T
+            ).T + X.translation()
             self.assertTrue(inside(corners, tight), f"finger at {angle:.2f} rad")
+            self.assertTrue(inside(pad, tight), f"pad at {angle:.2f} rad")
 
 
 class OccupancyGeneratorsTest(unittest.TestCase):

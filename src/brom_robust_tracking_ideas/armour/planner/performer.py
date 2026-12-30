@@ -351,7 +351,9 @@ def create_performer(
         has none), and the arm's model instance in it: by default, the instance with the same
         name as ``arm_model``. The boxes are then ``link_boxes_from_scene_graph`` of that
         plant, strictly: geometry it can't read, or a joint with none, is refused rather than
-        guessed. The arm's joints are matched by name within that instance. On CornellTech2's
+        guessed. Each box is re-expressed in the frame of ``plant``'s body for the same joint
+        (``box_in_controller_frame``), so the two models' body frames may differ. A scene graph
+        or arm without a geometry plant is refused. The arm's joints are matched by name within that instance. On CornellTech2's
         Gen3, the hand's box shrinks from the default 0.30 m cube to about 0.15 x 0.08 x 0.21 m
         (more with the gripper's fingers bounded over their motion). Ignored when ``link_boxes``
         is given.
@@ -375,6 +377,15 @@ def create_performer(
             float(np.max(controller.relative_uncertainty)),
         )
     position_error, velocity_error = controller.calc_tracking_error_bounds(sigma_m)
+    if (
+        link_boxes is None
+        and geometry_plant is None
+        and (geometry_scene_graph is not None or geometry_arm is not None)
+    ):
+        raise ValueError(
+            "geometry_scene_graph and geometry_arm need geometry_plant; without it the "
+            "boxes would silently fall back to link_boxes_from_kinematics"
+        )
     if link_boxes is None and geometry_plant is not None:
         if geometry_scene_graph is None:
             raise ValueError("geometry_plant needs geometry_scene_graph")
@@ -385,12 +396,19 @@ def create_performer(
                     f"geometry_plant has no model instance named {name!r}; pass geometry_arm"
                 )
             geometry_arm = geometry_plant.GetModelInstanceByName(name)
-        link_boxes = link_boxes_from_scene_graph(
-            geometry_plant,
-            geometry_scene_graph,
-            matching_joints(geometry_plant, controller.joints, geometry_arm),
-            strict=True,
+        geometry_joints = matching_joints(
+            geometry_plant, controller.joints, geometry_arm
         )
+        link_boxes = [
+            box_in_controller_frame(box, geometry_joint, joint)
+            for box, geometry_joint, joint in zip(
+                link_boxes_from_scene_graph(
+                    geometry_plant, geometry_scene_graph, geometry_joints, strict=True
+                ),
+                geometry_joints,
+                controller.joints,
+            )
+        ]
     if link_boxes is None:
         link_boxes = link_boxes_from_kinematics(
             controller.joints, link_radius, tip_length
@@ -453,6 +471,23 @@ def link_boxes_from_kinematics(
             low, high = start - tip_length, start + tip_length
         boxes.append(LinkBox((low + high) / 2, (high - low) / 2))
     return boxes
+
+
+def box_in_controller_frame(box: LinkBox, geometry_joint, joint) -> LinkBox:
+    """
+    A box given in the frame of the body ``geometry_joint`` moves, re-expressed in the frame of
+    the body ``joint`` moves: the two joints are the same joint in two models of the arm, whose
+    body frames may differ. Both bodies are fixed to their joint's child-side frame, so the box
+    goes through that frame; a rotated frame makes the box the box around the rotated one.
+    """
+    X_GM = geometry_joint.frame_on_child().GetFixedPoseInBodyFrame()
+    X_CM = joint.frame_on_child().GetFixedPoseInBodyFrame()
+    low, high = _transform_box(
+        X_CM @ X_GM.inverse(),
+        box.center - box.half_extents,
+        box.center + box.half_extents,
+    )
+    return LinkBox((low + high) / 2, (high - low) / 2)
 
 
 def matching_joints(
@@ -549,7 +584,8 @@ def _through_joint(joint, low, high):
     """
     kind = joint.type_name()
     if kind == "weld":
-        return low, high
+        # A weld's offset lives in the joint itself, not in its frames
+        return _transform_box(joint.X_FM(), low, high)
     if kind == "revolute":
         axis = np.asarray(joint.revolute_axis(), dtype=float)
         K = np.array(
