@@ -176,6 +176,13 @@ class PlannerSettings:
     collision_margin: the clearance (m) every link must keep from every obstacle.
     max_solve_seconds: Ipopt's time limit (wall clock), or None for none. Without one, a
         nearly infeasible problem can keep Ipopt busy for minutes.
+    occupancy_max_generators: the same for the forward kinematics behind the link occupancy
+        (the obstacle checks), or None for ``max_generators``
+        (0 keeps none, so the occupancy is boxes only). Generators that are not kept
+        become a box that choosing a plan cannot narrow, and on a 7-joint arm that box grows
+        toward the end of each plan. On CornellTech2's Gen3, keeping 40 instead of 10 makes
+        the hand's set about a fifth smaller there (0.73 m to 0.59 m across), for about twice
+        the time to build the occupancy.
     """
 
     t_f: float = 1.0
@@ -185,6 +192,22 @@ class PlannerSettings:
     taylor_order: int = 6
     collision_margin: float = 1e-3
     max_solve_seconds: Optional[float] = 10.0
+    # Last, so that positional calls written before it keep their meaning
+    occupancy_max_generators: Optional[int] = 40
+
+    def __post_init__(self):
+        for name in ("max_generators", "occupancy_max_generators"):
+            value = getattr(self, name)
+            if name == "occupancy_max_generators" and value is None:
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, np.integer))
+                or value < 0
+            ):
+                raise ValueError(
+                    f"{name} must be a whole number of 0 or more, not {value!r}"
+                )
 
 
 @dataclass
@@ -314,11 +337,16 @@ class ArmourPlanner:
             self.chain, q, s.taylor_order, s.max_generators, keep
         )
         torques = torque_sets(self.model, poses, v, v_a, vdot_a, s.max_generators, keep)
-        occupancy = (
-            link_occupancy(self.chain, poses, ids, s.max_generators, keep)
-            if self.obstacles or self.compute_occupancy
-            else []
-        )
+        occupancy = []
+        if self.obstacles or self.compute_occupancy:
+            n_kept = (
+                s.max_generators
+                if s.occupancy_max_generators is None
+                else s.occupancy_max_generators
+            )
+            if n_kept != s.max_generators:
+                poses = forward_kinematics(self.chain, q, s.taylor_order, n_kept, keep)
+            occupancy = link_occupancy(self.chain, poses, ids, n_kept, keep)
         return PlanSets(family, desired["times"], q, v, torques, occupancy)
 
     # ----- constraints -----

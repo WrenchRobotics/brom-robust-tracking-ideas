@@ -417,6 +417,8 @@ class PolyZonotope:
         the planner slices) are kept first, largest first; the others fill any room left. In a
         batch, every member keeps the same columns (ranked by their largest size in the batch).
         """
+        if max_generators < 0:
+            raise ValueError(f"max_generators must be 0 or more, not {max_generators}")
         keep_rows = [self.ids.index(i) for i in keep_ids if i in self.ids]
         h = self.G.shape[-1]
         if h <= max_generators:
